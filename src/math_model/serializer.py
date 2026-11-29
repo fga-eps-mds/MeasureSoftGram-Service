@@ -27,9 +27,18 @@ class MetricsSerializer(serializers.Serializer):
     gitlab = serializers.DictField(required=False)
 
 
+class CalculatedCharacteristicResultSerializer(CalculatedCharacteristicSerializer):
+    """Inclui a chave textual da característica na resposta do cálculo."""
+
+    key = serializers.CharField(source="characteristic.key", read_only=True)
+
+    class Meta(CalculatedCharacteristicSerializer.Meta):
+        fields = (*CalculatedCharacteristicSerializer.Meta.fields, "key")
+
+
 class CalculateResponseSerializer(serializers.Serializer):
     metrics = CollectedMetricSerializer(many=True)
     measures = CalculatedMeasureSerializer(many=True)
     subcharacteristics = CalculatedSubCharacteristicSerializer(many=True)
-    characteristics = CalculatedCharacteristicSerializer(many=True)
+    characteristics = CalculatedCharacteristicResultSerializer(many=True)
     tsqmi = TSQMISerializer()

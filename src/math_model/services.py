@@ -6,10 +6,10 @@ from django.utils import timezone
 from resources import calculate_characteristics, calculate_measures, calculate_subcharacteristics, calculate_tsqmi
 
 from math_model.models import QualityAnalysis
+from math_model.serializer import CalculatedCharacteristicResultSerializer
 from releases.analyses import resolve_active_release
 
 from characteristics.models import CalculatedCharacteristic, SupportedCharacteristic
-from characteristics.serializers import CalculatedCharacteristicSerializer
 from measures.models import CalculatedMeasure, SupportedMeasure
 from measures.serializers import CalculatedMeasureSerializer
 from metrics.models import CollectedMetric, SupportedMetric
@@ -398,7 +398,7 @@ class MathModelServices:
                 saved_subchars,
                 many=True,
             ).data,
-            "characteristics": CalculatedCharacteristicSerializer(
+            "characteristics": CalculatedCharacteristicResultSerializer(
                 saved_chars,
                 many=True,
             ).data,

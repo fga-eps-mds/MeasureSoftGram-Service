@@ -104,3 +104,15 @@ class AnalysisFlowTest(smoke.MathModelAtomicitySmokeTest):
         analysis = QualityAnalysis.objects.get(pk=response.data["analysis"])
         self.assertTrue(analysis.is_partial)
         self.assertIn("total_issues", analysis.missing_inputs)
+
+    def test_calculate_response_includes_characteristic_key(self):
+        self.active_release()
+        response = self.client.post(self.url, smoke._full_payload(), format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        characteristics = response.data["characteristics"]
+        self.assertTrue(characteristics)
+        for item in characteristics:
+            self.assertIn("key", item)
+            self.assertIsInstance(item["key"], str)
+            self.assertTrue(item["key"])
+        self.assertIn("value", response.data["tsqmi"])
