@@ -4,7 +4,7 @@ Dados da Visão Geral de Qualidade por release (US07.01), para o Front desenhar 
 O planejado × realizado e o radar usam o `analysis-data` da release, e a Evolução Temporal e a
 tela do repositório usam `historical-values/*` (correções do PO de 21/10). Aqui ficam os totais
 e o Indicador Total da Qualidade (TSQMI) de cada repositório na release: o último calculado
-dentro da janela da release (ver `releases.service.filter_release_analyses`).
+dentro da janela da release (ver `releases.analysis_window.filter_release_analyses`).
 """
 
 from metrics.models import CollectedMetric
@@ -19,7 +19,7 @@ from releases.entity_analysis import (
     unique_by_key,
 )
 from releases.models import Release
-from releases.analyses import filter_release_analyses, latest_analysis_records
+from releases.analysis_window import filter_release_analyses, latest_analysis_records
 from tsqmi.models import TSQMI
 
 TOTALS = {

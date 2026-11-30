@@ -7,7 +7,6 @@ from resources import calculate_characteristics, calculate_measures, calculate_s
 
 from math_model.models import QualityAnalysis
 from math_model.serializer import CalculatedCharacteristicResultSerializer
-from releases.analyses import resolve_active_release
 
 from characteristics.models import CalculatedCharacteristic, SupportedCharacteristic
 from measures.models import CalculatedMeasure, SupportedMeasure
@@ -353,12 +352,8 @@ class MathModelServices:
         created_at = self.collected_at or timezone.now()
         # Lock do repositório serializa persistências concorrentes da Action.
         type(self.repository).objects.select_for_update().get(pk=self.repository.pk)
-        release = resolve_active_release(self.repository, created_at)
-        if getattr(self, "release_resolved", False) and release != self.release:
-            raise CalculateModelException("A release ativa mudou durante o cálculo; envie a coleta novamente.")
         analysis = QualityAnalysis.objects.create(
             repository=self.repository,
-            release=release,
             release_configuration=self.release_configuration,
             created_at=created_at,
             is_partial=bool(self.missing_inputs),
@@ -384,14 +379,8 @@ class MathModelServices:
 
         return {
             "analysis": analysis.pk,
-            "release": analysis.release_id,
             "is_partial": analysis.is_partial,
             "missing_inputs": analysis.missing_inputs,
-            **(
-                {"warning": "Nenhuma release ativa; análise salva no histórico do repositório."}
-                if release is None
-                else {}
-            ),
             "metrics": CollectedMetricSerializer(saved_metrics, many=True).data,
             "measures": CalculatedMeasureSerializer(saved_measures, many=True).data,
             "subcharacteristics": CalculatedSubCharacteristicSerializer(

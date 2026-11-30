@@ -84,42 +84,38 @@ class QualityAnalysisModelTest(APITestCaseExpanded):
         )
         return metric, measure, subchar, char, tsqmi
 
-    def test_multiple_analyses_for_same_repository_and_release(self):
+    def test_multiple_analyses_for_same_repository(self):
         analysis_1 = QualityAnalysis.objects.create(
             repository=self.repository,
-            release=self.release,
             release_configuration=self.release_config,
         )
         self._create_five_layers(analysis_1, value=0.7)
 
         analysis_2 = QualityAnalysis.objects.create(
             repository=self.repository,
-            release=self.release,
             release_configuration=self.release_config,
         )
         self._create_five_layers(analysis_2, value=0.9)
 
-        self.assertEqual(QualityAnalysis.objects.filter(repository=self.repository, release=self.release).count(), 2)
+        self.assertEqual(QualityAnalysis.objects.filter(repository=self.repository).count(), 2)
         self.assertEqual(CalculatedCharacteristic.objects.filter(repository=self.repository).count(), 2)
         self.assertEqual(analysis_1.calculated_characteristics.first().value, 0.7)
         self.assertEqual(analysis_2.calculated_characteristics.first().value, 0.9)
 
-    def test_partial_analysis_without_release(self):
+    def test_partial_analysis_without_config(self):
         analysis = QualityAnalysis.objects.create(
             repository=self.repository,
-            release=None,
             is_partial=True,
             missing_inputs=["coverage", "tests"],
         )
 
-        self.assertIsNone(analysis.release)
+        self.assertIsNone(analysis.release_configuration)
         self.assertTrue(analysis.is_partial)
         self.assertEqual(analysis.missing_inputs, ["coverage", "tests"])
 
     def test_deleting_quality_analysis_cascades_to_five_layers(self):
         analysis = QualityAnalysis.objects.create(
             repository=self.repository,
-            release=self.release,
             release_configuration=self.release_config,
         )
         self._create_five_layers(analysis)
@@ -132,16 +128,13 @@ class QualityAnalysisModelTest(APITestCaseExpanded):
         self.assertEqual(CalculatedCharacteristic.objects.filter(repository=self.repository).count(), 0)
         self.assertEqual(TSQMI.objects.filter(repository=self.repository).count(), 0)
 
-    def test_deleting_release_or_config_sets_null_on_quality_analysis(self):
+    def test_deleting_config_sets_null_on_quality_analysis(self):
         analysis = QualityAnalysis.objects.create(
             repository=self.repository,
-            release=self.release,
             release_configuration=self.release_config,
         )
 
-        self.release.delete()
         self.release_config.delete()
         analysis.refresh_from_db()
 
-        self.assertIsNone(analysis.release)
         self.assertIsNone(analysis.release_configuration)

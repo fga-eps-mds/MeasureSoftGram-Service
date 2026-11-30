@@ -68,6 +68,5 @@ class LegacyAnalysisMigrationTest(TransactionTestCase):
                 self.assertTrue(row.analysis.is_partial)
                 self.assertIn("legacy:execution_identity_unverified", row.analysis.missing_inputs)
                 self.assertFalse(row._meta.get_field("analysis").null)
-                self.assertEqual(row.analysis.release_id, release.pk if app == "characteristics" else None)
         finally:
             MigrationExecutor(connection).migrate(latest)

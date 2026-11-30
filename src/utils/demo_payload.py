@@ -68,13 +68,10 @@ def demo_payload(day=0):
 
 def persist_demo_analysis(repository, at, payload):
     """Calcula todas as camadas com o mesmo pipeline e configuração da Action."""
-    from entity_trees.services import resolve_release_configuration
     from math_model.services import MathModelServices
     from math_model.utils import parse_release_configuration
-    from releases.analyses import resolve_active_release
 
-    release = resolve_active_release(repository, at)
-    configuration = resolve_release_configuration(repository.product, release)
+    configuration = repository.product.release_configuration.first()
     service = MathModelServices(repository, repository.product)
     metrics = service.build_collected_metrics(payload)
     service.collected_at = at

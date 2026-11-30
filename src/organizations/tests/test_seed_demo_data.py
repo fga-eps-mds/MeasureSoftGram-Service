@@ -109,7 +109,6 @@ class SeedDemoDataTestCase(APITestCaseExpanded):
             product=self.product,
             goal=goal,
         )
-        QualityAnalysis.objects.filter(repository=self.repository).update(release=release)
         client = APIClient()
         client.force_authenticate(self.admin, token=Token.objects.create(user=self.admin))
 

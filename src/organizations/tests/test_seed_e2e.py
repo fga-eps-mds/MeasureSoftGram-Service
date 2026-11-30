@@ -3,6 +3,7 @@ from io import StringIO
 from django.core.management import call_command
 from django.test import TransactionTestCase
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from characteristics.models import CalculatedCharacteristic
@@ -10,6 +11,7 @@ from measures.models import CalculatedMeasure
 from metrics.models import CollectedMetric
 from organizations.management.commands.seed_e2e import ANALYSIS_DAYS_AGO, VALUES
 from organizations.models import Organization
+from releases.analysis_window import get_release_analyses
 from releases.models import Release
 from subcharacteristics.models import CalculatedSubCharacteristic
 from tsqmi.models import TSQMI
@@ -79,3 +81,25 @@ class SeedE2ETestCase(TransactionTestCase):
 
         self.assertEqual(response.status_code, 200, response.content)
         self.assertTrue(Organization.objects.get(key="e2e-org").members.filter(username="e2e").exists())
+
+    def test_command_creates_coherent_analyses_and_is_repeatable(self):
+        for _ in range(2):
+            call_command("seed_e2e", stdout=StringIO())
+            repository = self.repository()
+            release = repository.releases.get()
+            analyses = get_release_analyses(release, [repository.pk])
+            self.assertEqual(analyses.count(), len(ANALYSIS_DAYS_AGO))
+            self.assertEqual(repository.quality_analyses.count(), len(ANALYSIS_DAYS_AGO))
+            for analysis in analyses:
+                for relation in (
+                    "collected_metrics",
+                    "calculated_measures",
+                    "calculated_subcharacteristics",
+                    "calculated_characteristics",
+                    "tsqmis",
+                ):
+                    rows = getattr(analysis, relation).all()
+                    self.assertTrue(rows.exists(), relation)
+                    self.assertFalse(rows.exclude(repository=repository).exists())
+                    self.assertFalse(rows.exclude(created_at=analysis.created_at).exists())
+                self.assertLessEqual(timezone.localdate(analysis.created_at), timezone.localdate(release.end_at))

@@ -84,8 +84,8 @@ class Command(BaseCommand):
 
         user = self.create_user()
         repository = self.create_repository(user)
-        release = self.create_release(repository, user)
-        self.create_analyses(repository, release)
+        self.create_release(repository, user)
+        self.create_analyses(repository)
 
         username = e2e_credentials()[0]
         self.stdout.write(
@@ -123,13 +123,12 @@ class Command(BaseCommand):
         )
         return repository
 
-    def create_analyses(self, repository, release):
+    def create_analyses(self, repository):
         repository.quality_analyses.all().delete()
         dates = analysis_dates()
         analyses = {
             date: QualityAnalysis.objects.create(
                 repository=repository,
-                release=release,
                 created_at=date,
                 release_configuration=repository.product.release_configuration.first(),
             )

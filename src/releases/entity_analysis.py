@@ -156,13 +156,17 @@ def get_repository_level_metric_keys(release: Release, keys: list, visible=None)
     repositório da release. As do SonarQube são gravadas por arquivo e ficam de fora: o
     Service não guarda o valor do `baseComponent`, então elas viriam "sem dado" em todos.
     """
+    from releases.analysis_window import filter_release_analyses
+
     repositories_ids = [repository.id for repository in get_release_repositories(release, visible)]
     return set(
-        CollectedMetric.objects.filter(
-            analysis__release=release,
-            metric__key__in=keys,
-            qualifier="TRK",
-            repository_id__in=repositories_ids,
+        filter_release_analyses(
+            CollectedMetric.objects.filter(
+                metric__key__in=keys,
+                qualifier="TRK",
+                repository_id__in=repositories_ids,
+            ),
+            release,
         )
         .values_list("metric__key", flat=True)
         .distinct()

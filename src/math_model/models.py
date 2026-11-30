@@ -11,7 +11,6 @@ class QualityAnalysis(models.Model):
     class Meta:
         ordering = ["-created_at", "-id"]
         indexes = [
-            models.Index(fields=["release", "repository", "-created_at", "-id"]),
             models.Index(fields=["repository", "-created_at", "-id"]),
         ]
 
@@ -19,13 +18,6 @@ class QualityAnalysis(models.Model):
         to="organizations.Repository",
         related_name="quality_analyses",
         on_delete=models.CASCADE,
-    )
-    release = models.ForeignKey(
-        to="releases.Release",
-        related_name="quality_analyses",
-        null=True,
-        blank=True,
-        on_delete=models.SET_NULL,
     )
     release_configuration = models.ForeignKey(
         to="release_configuration.ReleaseConfiguration",
@@ -39,4 +31,4 @@ class QualityAnalysis(models.Model):
     missing_inputs = models.JSONField(default=list, blank=True)
 
     def __str__(self):
-        return f"QualityAnalysis #{self.id} - repo={self.repository_id} release={self.release_id}"
+        return f"QualityAnalysis #{self.id} - repo={self.repository_id}"

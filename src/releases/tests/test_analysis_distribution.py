@@ -326,19 +326,19 @@ class AnalysisDistributionEndpointTestCase(APITestCaseExpanded):
 
         self.assertEqual(response.status_code, 400)
 
-    def test_detached_legacy_analyses_are_not_in_release(self):
+    def test_analyses_outside_release_window_are_not_in_release(self):
         self.characteristic("reliability", 0.6, local_datetime(2026, 3, 5))
-        # linha do fechamento da release, dentro da mesma janela
-        self.characteristic("reliability", 0.1, local_datetime(2026, 3, 31, 12), release=self.release)
+        # análise fora da janela da release (mês seguinte)
+        self.characteristic("reliability", 0.1, local_datetime(2026, 4, 2, 12))
 
         data = self.get("characteristic", "reliability").json()
 
         self.assertEqual(self.values(data["entity"]), [0.6])
         self.assertEqual(data["period"]["count"], 1)
 
-    def test_detached_legacy_analyses_are_not_children(self):
+    def test_analyses_outside_release_window_are_not_children(self):
         self.tsqmi(0.6, local_datetime(2026, 3, 5))
-        self.characteristic("reliability", 0.1, local_datetime(2026, 3, 31, 12), release=self.release)
+        self.characteristic("reliability", 0.1, local_datetime(2026, 4, 2, 12))
 
         self.assertEqual(self.get("tsqmi").json()["children"], [])
 

@@ -347,7 +347,6 @@ class LoadInitialDataProtegeDadosReaisTestCase(TransactionTestCase):
             self.assertTrue(analysis.calculated_subcharacteristics.exists())
             self.assertTrue(analysis.calculated_characteristics.exists())
             self.assertEqual(analysis.tsqmis.count(), 1)
-            self.assertIsNotNone(analysis.release_id)
             self.assertIsNotNone(analysis.release_configuration_id)
         previous_ids = [analysis.pk for analysis in analyses]
         call_command("load_initial_data", reset_demo_analyses=True)

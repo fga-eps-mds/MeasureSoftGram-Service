@@ -25,7 +25,7 @@ from releases.entity_analysis import (
     get_repository_level_metric_keys,
     unique_by_key,
 )
-from releases.analyses import filter_release_analyses
+from releases.analysis_window import filter_release_analyses
 from subcharacteristics.models import CalculatedSubCharacteristic
 from tsqmi.models import TSQMI
 

@@ -230,7 +230,7 @@ class CorrelationEndpointTestCase(APITestCaseExpanded):
             {"reliability": 0.3, "maintainability": 0.2, "functional_suitability": None},
         )
 
-    def test_detached_legacy_analyses_are_not_in_release(self):
+    def test_analyses_outside_release_window_are_not_in_release(self):
         releases = self.create_releases(3)
         self.characteristics(
             releases,
@@ -240,12 +240,12 @@ class CorrelationEndpointTestCase(APITestCaseExpanded):
                 "functional_suitability": [0.5, 0.9, 0.7],
             },
         )
-        # linha do fechamento, mais recente, na janela da terceira release
-        self.characteristic("functional_suitability", 0.1, releases[2], hours=150, release=releases[2])
+        # análise mais recente, porém fora da janela da terceira release (após end_at)
+        self.characteristic("functional_suitability", 0.1, releases[2], hours=24 * 25)
 
         pairs = self.pairs(self.get().json())
 
-        # com a linha do fechamento, functional_suitability seria 0,5 / 0,9 / 0,1 e o coeficiente, −0,5
+        # sem incluir a análise fora da janela, functional_suitability permanece 0,5 / 0,9 / 0,7 e o coeficiente, 0,5
         self.assertAlmostEqual(pairs[("functional_suitability", "reliability")]["coefficient"], 0.5)
 
     def test_less_than_3_releases_has_no_pairs(self):

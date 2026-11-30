@@ -27,8 +27,8 @@ class AnalysisFlowTest(smoke.MathModelAtomicitySmokeTest):
         for _ in range(2):
             response = self.client.post(self.url, smoke._full_payload(), format="json")
             self.assertEqual(response.status_code, 201, response.data)
-            self.assertEqual(response.data["release"], release.pk)
-        analyses = list(QualityAnalysis.objects.filter(release=release))
+            self.assertNotIn("release", response.data)
+        analyses = list(QualityAnalysis.objects.filter(repository=self.repository).order_by("-id")[:2])
         self.assertEqual(len(analyses), 2)
         counts = []
         for analysis in analyses:
@@ -49,7 +49,6 @@ class AnalysisFlowTest(smoke.MathModelAtomicitySmokeTest):
         release.delete()
         for analysis, expected in zip(analyses, counts):
             analysis.refresh_from_db()
-            self.assertIsNone(analysis.release_id)
             self.assertEqual(
                 [
                     getattr(analysis, name).count()
@@ -64,11 +63,11 @@ class AnalysisFlowTest(smoke.MathModelAtomicitySmokeTest):
                 expected,
             )
 
-    def test_outside_release_returns_201_and_warning(self):
+    def test_post_without_active_release_returns_201_without_warning(self):
         response = self.client.post(self.url, smoke._full_payload(), format="json")
         self.assertEqual(response.status_code, 201)
-        self.assertIsNone(response.data["release"])
-        self.assertIn("warning", response.data)
+        self.assertNotIn("release", response.data)
+        self.assertNotIn("warning", response.data)
 
     def test_null_metric_marks_partial(self):
         payload = smoke._full_payload()
@@ -78,14 +77,6 @@ class AnalysisFlowTest(smoke.MathModelAtomicitySmokeTest):
         analysis = QualityAnalysis.objects.get(pk=response.data["analysis"])
         self.assertTrue(analysis.is_partial)
         self.assertIn("total_issues", analysis.missing_inputs)
-
-    def test_overlapping_releases_reject_without_writing(self):
-        self.active_release("A")
-        self.active_release("B")
-        before = QualityAnalysis.objects.count()
-        response = self.client.post(self.url, smoke._full_payload(), format="json")
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(QualityAnalysis.objects.count(), before)
 
     def test_failure_at_persistence_rolls_back_analysis_and_layers(self):
         before = QualityAnalysis.objects.count()

@@ -1,211 +1,99 @@
-import logging
+"""Regras de ciclo de vida da Release e fachada de compatibilidade.
 
-import numpy as np
-from core.transformations import diff, norm_diff
-from django.db.models import QuerySet
-from releases.analyses import latest_analysis_records
+Arquitetura da associação Release <-> QualityAnalysis (AQ):
+- `QualityAnalysis` NÃO possui chave estrangeira (`release`) para `Release`.
+- Uma `Release` atua como janela temporal (`[start_at, end_at]`) sobre as AQs
+  do repositório, avaliada em tempo de leitura pelo campo `QualityAnalysis.created_at`.
+- Todas as consultas que selecionam ou filtram AQs por janela temporal ficam
+  centralizadas em `releases.analysis_window`.
+- Os cálculos de Planejado vs. Realizado (`analysis_data`, `planeed-x-accomplished`)
+  ficam em `releases.planned_accomplished` (re-exportados aqui por compatibilidade).
+"""
 
-from characteristics.models import CalculatedCharacteristic
+from datetime import timedelta
+
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import serializers
+
+from organizations.models import Product
 from releases.models import Release
+from releases.planned_accomplished import (  # noqa: F401
+    _accomplished_vector,
+    calculate_diff,
+    calculate_norm_diff,
+    get_accomplished_values,
+    get_arrays_diff,
+    get_latest_analysis_values,
+    get_norm_diff,
+    get_planned_values,
+    get_process_calculated_characteristics,
+    get_process_calculated_characteristics_to_list,
+)
 
-logger = logging.getLogger(__name__)
 
-
-def calculate_diff(planned, accomplished):
+def get_next_release_start_at(product):
     """
-    Calcula Rc = max(0, Rp - Rd) (função `diff` do Core) para cada característica realizada.
+    Retorna a data de início esperada para a próxima Release do produto.
 
-    Rp e Rd são associados pelo nome da característica. Uma característica realizada que não
-    foi planejada não tem Rp; ela fica com `diff = None` em vez de desalinhar os vetores.
+    Quando já existe ao menos uma release cadastrada, a próxima deve iniciar
+    exatamente no dia seguinte ao término (`end_at + 1 dia`) da release mais
+    recente (ordenada por `-end_at`, `-id`), mantendo uma linha do tempo
+    contínua sem lacunas.
+
+    :param product: Instância de `Product`.
+    :return: `datetime` com o `start_at` esperado ou `None` se não houver releases.
     """
-    planned_values = {item["name"]: item["value"] for item in planned}
-
-    for repo in accomplished:
-        comparable = [
-            characteristic for characteristic in repo["characteristics"] if characteristic["name"] in planned_values
-        ]
-
-        rp = [planned_values[characteristic["name"]] for characteristic in comparable]
-        rd = [characteristic["value"] for characteristic in comparable]
-        diff_by_name = dict(zip((c["name"] for c in comparable), diff(rp, rd)))
-
-        for characteristic in repo["characteristics"]:
-            characteristic["diff"] = diff_by_name.get(characteristic["name"])
-
-    return accomplished
-
-
-def get_planned_values(release: Release):
-    planned_values = []
-
-    for characteristic_name, characteristic_value in release.goal.data.items():
-        characteristic = {
-            "name": characteristic_name,
-            "value": characteristic_value / 100,
-        }
-
-        planned_values.append(characteristic)
-
-    return planned_values
-
-
-def get_accomplished_values(release: Release, repositories_ids: list[int]):
-    rows = latest_analysis_records(
-        CalculatedCharacteristic.objects.filter(repository_id__in=repositories_ids), release, repositories_ids
-    ).select_related("repository", "characteristic")
-    return get_process_calculated_characteristics_to_list(list(rows))
-
-
-def get_process_calculated_characteristics_to_list(
-    result_calculated: list[CalculatedCharacteristic],
-):
-    accomplished = []
-    for calculated_characteristic in result_calculated:
-
-        repository_name = calculated_characteristic.repository.name
-        characteristic_name = calculated_characteristic.characteristic.key
-        characteristic_value = calculated_characteristic.value
-
-        characteristic = {
-            "name": characteristic_name,
-            "value": characteristic_value,
-        }
-
-        isRepositoryInserted = False
-
-        for repository in accomplished:
-            if repository["repository_name"] == repository_name:
-                isRepositoryInserted = True
-                if all(
-                    characteristic["name"] != characteristic_name for characteristic in repository["characteristics"]
-                ):
-                    repository["characteristics"].append(characteristic)
-
-        if not isRepositoryInserted:
-            accomplished.append(
-                {
-                    "repository_name": repository_name,
-                    "characteristics": [characteristic],
-                }
-            )
-
-    return accomplished
-
-
-def get_norm_diff(planned_values, accomplished_values):
-    planned_names = {characteristic["name"] for characteristic in planned_values}
-
-    for repository in accomplished_values:
-        # só as características planejadas entram na diferença normalizada
-        planned_characteristics = [
-            characteristic
-            for characteristic in repository["characteristics"]
-            if characteristic["name"] in planned_names
-        ]
-        repository["norm_diff"] = calculate_norm_diff(planned_values, planned_characteristics)
-
-    return accomplished_values
-
-
-def calculate_norm_diff(planned_values, accomplished_characteristics):
-    if len(planned_values) != len(accomplished_characteristics):
-        logger.warning("The number of planned and accomplished characteristics should be the same.")
+    last_release = Release.objects.filter(product=product).order_by("-end_at", "-id").first()
+    if last_release is None:
         return None
-
-    rp = [planned_characteristic["value"] for planned_characteristic in planned_values]
-    rd = _accomplished_vector(planned_values, accomplished_characteristics)
-    if rd is None:
-        return None
-
-    # norm_diff divide pela norma do planejado: com a meta toda em 0, o resultado seria inf (ou nan), que não
-    # cabe no JSON e derrubava o analysis_data da release
-    if not np.any(rp):
-        logger.warning("The planned values are all zero: the normalized difference is undefined.")
-        return None
-
-    return norm_diff(np.array(rp), np.array(rd))
+    return last_release.end_at + timedelta(days=1)
 
 
-def _accomplished_vector(planned_values, accomplished_characteristics):
+def validate_release_end_at(release: Release, new_end_at):
+    """Valida a data local sem deslocar o início das releases seguintes.
+
+    A última release pode ser encurtada ou estendida até seu próprio início.
+    Havendo uma sucessora, o fim deve continuar na véspera do início dela:
+    sobreposição faria uma AQ aparecer em duas releases, e lacuna a excluiria
+    da linha do tempo. Quem grava deve manter o lock do produto até o commit.
     """
-    Valores realizados na ordem das características planejadas, ou None (com aviso no log) se
-    alguma planejada não foi realizada ou tem valor fora de [0, 1].
-    """
-    # com nomes repetidos, vale o último, como na busca linear que existia antes
-    accomplished_by_name = {
-        characteristic["name"]: characteristic["value"] for characteristic in accomplished_characteristics
-    }
-
-    rd = []
-    for planned_characteristic in planned_values:
-        accomplished_value = accomplished_by_name.get(planned_characteristic["name"])
-
-        if accomplished_value is None:
-            logger.warning(
-                "Planned characteristic %s was not found in the accomplished characteristics.",
-                planned_characteristic["name"],
-            )
-            return None
-
-        if accomplished_value < 0 or accomplished_value > 1:
-            logger.warning("Accomplished characteristic value should be between 0 and 1.")
-            return None
-
-        rd.append(accomplished_value)
-
-    return rd
+    end_at = serializers.DateTimeField().run_validation(new_end_at)
+    end_day = timezone.localdate(end_at)
+    if end_day < timezone.localdate(release.start_at):
+        raise serializers.ValidationError({"end_at": ["The end date must not be before the start date."]})
+    successor = (
+        Release.objects.filter(product_id=release.product_id, start_at__gt=release.start_at)
+        .exclude(pk=release.pk)
+        .order_by("start_at", "id")
+        .first()
+    )
+    if successor is not None and end_day != timezone.localdate(successor.start_at) - timedelta(days=1):
+        raise serializers.ValidationError(
+            {"end_at": ["The end date must be the day before the next release start date."]}
+        )
+    return end_at
 
 
-def get_process_calculated_characteristics(
-    result_calculated: list[CalculatedCharacteristic],
-):
-    accomplished = {}
-    for calculated_characteristic in result_calculated:
-        characteristic = calculated_characteristic.characteristic.key
-        repository = calculated_characteristic.repository.name
-
-        if repository not in accomplished:
-            accomplished[repository] = {}
-        # os cálculos chegam do mais recente para o mais antigo: mantém o mais recente
-        accomplished[repository].setdefault(characteristic, calculated_characteristic.value)
-    return accomplished
-
-
-def get_arrays_diff(goal_data: dict, characteristic_repo: dict):
-    array_rp = []
-    array_rd = []
-
-    for characteristic in (
-        "reliability",
-        "maintainability",
-        "functional_suitability",
-    ):
-        try:
-            if goal_data[characteristic] and characteristic_repo[characteristic]:
-                array_rp.append(goal_data[characteristic] / 100)
-                array_rd.append(characteristic_repo[characteristic])
-        except Exception:
-            continue
-
-    return array_rp, array_rd
-
-
+@transaction.atomic
 def update_release_end_at(release_id: int, new_end_at):
     """
     Atualiza o campo `end_at` de uma Release.
+
+    Como a associação entre Release e `QualityAnalysis` é definida pela janela
+    temporal `[start_at, end_at]`, alterar `end_at` redefine dinamicamente quais
+    AQs pertencem à release sem necessidade de atualizar registros de análise.
 
     :param release_id: ID da Release a ser atualizada.
     :param new_end_at: Novo valor para o campo `end_at`.
     :return: A Release atualizada.
     """
+    product_id = Release.objects.values_list("product_id", flat=True).get(id=release_id)
+    # Mesmo lock da criação: duas escritas não podem validar a mesma timeline
+    # antiga e persistir janelas conflitantes.
+    Product.objects.select_for_update().get(pk=product_id)
     release = Release.objects.get(id=release_id)
-    release.end_at = new_end_at
-    release.save()
+    release.end_at = validate_release_end_at(release, new_end_at)
+    release.save(update_fields=["end_at"])
 
     return release
-
-
-def get_latest_analysis_values(queryset: QuerySet, release: Release, entity_field: str) -> dict:
-    repository_ids = release.product.repositories.values("id")
-    latest = latest_analysis_records(queryset, release, repository_ids).select_related(entity_field)
-    return {(item.repository_id, getattr(item, entity_field).key): item for item in latest}

@@ -341,15 +341,6 @@ class ProductTsqmiReleaseHistoryTestCase(ReleaseDashboardTestCase):
         self.assertEqual(data["releases"], [])
         self.assertEqual([repository["history"] for repository in data["repositories"]], [[], []])
 
-    def test_new_release_does_not_reassign_previous_analyses(self):
-        Release.objects.filter(product=self.product).delete()
-        self.tsqmi(self.api, 0.5, local_datetime(2026, 3, 5))
-        self.assertEqual(self.get_history()["releases"], [])
-
-        self.create_release("v1.0", local_datetime(2026, 3, 1), local_datetime(2026, 3, 31))
-
-        self.assertEqual(self.values_of(self.get_history(), self.api), [None])
-
     def test_repository_id_filters_a_single_repository(self):
         data = self.get_history(repository_id=self.web.id)
 

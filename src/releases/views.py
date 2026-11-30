@@ -8,7 +8,7 @@ from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from releases.analyses import latest_analysis_records
+from releases.analysis_window import latest_analysis_records
 
 from characteristics.models import CalculatedCharacteristic
 from entity_trees.services import resolve_release_configuration
@@ -27,6 +27,7 @@ from releases.entity_analysis import (
     MetricWithoutRepositoryValue,
     get_entity_analysis,
     get_entity_catalog,
+    get_release_repositories,
 )
 from releases.entity_matrix import MATRIX_LEVELS, get_entity_matrix
 from releases.models import Release
@@ -46,6 +47,7 @@ from releases.service import (
     calculate_diff,
     get_accomplished_values,
     get_arrays_diff,
+    get_next_release_start_at,
     get_norm_diff,
     get_planned_values,
     get_process_calculated_characteristics,
@@ -72,6 +74,17 @@ class ReleaseModelViewSet(UserScopedMixin, viewsets.ModelViewSet):
             Release.objects.filter(product=product)
             .select_related("goal", "created_by")
             .prefetch_related(Prefetch("repositories", queryset=visible))
+        )
+
+    @action(detail=False, methods=["get"], url_path="next-start-date")
+    def next_start_date(self, request, *args, **kwargs):
+        product = self.get_product()
+        next_start = get_next_release_start_at(product)
+        return Response(
+            {
+                "next_start_at": next_start.isoformat() if next_start is not None else None,
+                "has_previous_release": next_start is not None,
+            }
         )
 
     @action(detail=False, methods=["get"], url_path="is-valid")
@@ -141,7 +154,10 @@ class ReleaseModelViewSet(UserScopedMixin, viewsets.ModelViewSet):
         release = self.get_queryset().filter(id=id).first()
         if release is None:
             return Response({"detail": RELEASE_NOT_FOUND}, status=404)
-        visible_ids = list(self.get_visible_repositories(release.product).values_list("id", flat=True))
+        visible_ids = [
+            repository.id
+            for repository in get_release_repositories(release, self.get_visible_repositories(release.product))
+        ]
         result_calculated = latest_analysis_records(
             CalculatedCharacteristic.objects.filter(repository_id__in=visible_ids), release, visible_ids
         )
@@ -179,7 +195,10 @@ class ReleaseModelViewSet(UserScopedMixin, viewsets.ModelViewSet):
         if release is None:
             return Response({"detail": RELEASE_NOT_FOUND}, status=404)
 
-        repositories_ids = list(self.get_visible_repositories(release.product).values_list("id", flat=True))
+        repositories_ids = [
+            repository.id
+            for repository in get_release_repositories(release, self.get_visible_repositories(release.product))
+        ]
 
         serialized_release = ReleaseAllSerializer(release).data
         planned_values = get_planned_values(release)

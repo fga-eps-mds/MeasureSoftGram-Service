@@ -34,12 +34,15 @@ def resolve_release_configuration(
     """
     if release is not None:
         from math_model.models import QualityAnalysis
+        from releases.analysis_window import filter_release_window
 
         analysis = (
-            QualityAnalysis.objects.filter(
-                release=release,
-                repository__product=product,
-                release_configuration__product=product,
+            filter_release_window(
+                QualityAnalysis.objects.filter(
+                    repository__product=product,
+                    release_configuration__product=product,
+                ),
+                release,
             )
             .select_related("release_configuration")
             .first()
