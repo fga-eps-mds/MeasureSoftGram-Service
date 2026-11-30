@@ -7,6 +7,8 @@ from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
+from math_model.models import QualityAnalysis
+
 from characteristics.models import CalculatedCharacteristic
 from goals.models import Goal
 from metrics.models import CollectedMetric

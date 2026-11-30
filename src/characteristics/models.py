@@ -109,10 +109,10 @@ class SupportedCharacteristic(models.Model):
         Sobrescreve o método save para validar se o campo `key` é valido
         """
         if not self.key and self.name:
-            self.key = utils.namefy(self.name)
+            self.key = utils.keyfy(self.name)
 
         elif not self.name and self.key:
-            self.name = utils.keyfy(self.key)
+            self.name = utils.namefy(self.key)
 
         super().save(*args, **kwargs)
 
@@ -164,7 +164,6 @@ class CalculatedCharacteristic(models.Model):
         # Aqui estamos ordenando na ordem decrescente, ou seja, nos querysets
         # os registros mais recentes vem primeiro (qs.first() == mais recente)
         ordering = ["-created_at"]
-        unique_together = ["repository", "release", "characteristic"]
         indexes = [
             models.Index(fields=["repository", "characteristic", "-created_at"]),
         ]
@@ -182,10 +181,8 @@ class CalculatedCharacteristic(models.Model):
         related_name="calculated_characteristics",
         on_delete=models.CASCADE,
     )
-    release = models.ForeignKey(
-        to="releases.Release",
+    analysis = models.ForeignKey(
+        to="math_model.QualityAnalysis",
         related_name="calculated_characteristics",
         on_delete=models.CASCADE,
-        null=True,
-        blank=True,
     )

@@ -9,7 +9,6 @@ dependencies = [
   "asgiref==3.8.1",
   "dj-database-url==3.1.2",
   "Django==5.2.17",
-  "django-apscheduler==0.7.0",
   "djangorestframework==3.18.0",
   "drf_yasg==1.21.15",
   "gunicorn==20.1.0",
@@ -23,7 +22,7 @@ dependencies = [
   "requests==2.31.0",
   "django-allauth[socialaccount]==65.19.2",
   "dj-rest-auth==7.2.0",
-  "msgram-core==1.5.5rc4",
+  "msgram-core==1.5.5rc7",
   "django-extensions==4.1",
   "setuptools>=75.0.0,<78",
 ]

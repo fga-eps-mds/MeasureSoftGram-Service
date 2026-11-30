@@ -351,6 +351,7 @@ Erros: parâmetro ausente, nível inválido, entidade fora da configuração da 
 - `p10`, `q1`, `median`, `q3` e `p90` pelo método `inclusive`, o mesmo do `QUARTIL.INC` e do `PERCENTIL.INC` das planilhas.
 - `iqr` = Q3 − Q1; `lower_limit` = Q1 − 1,5 × IQR; `upper_limit` = Q3 + 1,5 × IQR; `outliers` é a quantidade de análises fora dos limites.
 - `skewness`: assimetria amostral ajustada, a mesma do `DISTORÇÃO`: n / ((n − 1)(n − 2)) · Σ((x − média) / s)³, com s amostral. `null` com menos de 3 análises ou com desvio zero.
+- `std` e `variance`: desvio padrão e variância amostrais (n − 1 no denominador), os mesmos do `DESVPAD.A` e do `VAR.A`. `null` com menos de 2 análises e 0 com todos os valores iguais.
 - Sem análise, `count` e `outliers` vêm 0 e os demais campos `null`. Com uma análise, todos os quantis são o próprio valor e o IQR é 0.
 - Os valores vêm sem arredondamento.
 
@@ -366,7 +367,7 @@ Erros: parâmetro ausente, nível inválido, entidade fora da configuração da 
     "analyses": [{"date": "2026-08-17T10:02:00-03:00", "value": 0.55, "is_outlier": false}],
     "summary": {"count": 60, "min": 0.2, "p10": 0.43, "q1": 0.49, "median": 0.55, "q3": 0.62, "p90": 0.66,
                 "max": 0.9, "iqr": 0.13, "lower_limit": 0.295, "upper_limit": 0.815, "outliers": 3,
-                "mean": 0.55, "skewness": -0.16}
+                "mean": 0.55, "skewness": -0.16, "std": 0.12, "variance": 0.0144}
   },
   "children": [
     {"key": "testing_status", "name": "Testing Status", "level": "subcharacteristic", "metric_type": null, "analyses": [...], "summary": {...}}
@@ -390,22 +391,31 @@ Erros: `repository_id` ausente ou `level` inválido recebem 400; repositório fo
 Regras:
 - `entities`: as entidades do nível na configuração da release mais recente do repositório, na ordem dela.
 - `releases`: as linhas de RD, da mais antiga para a mais nova. Entram as releases do produto que incluem o repositório (as que o escolheram ou que não escolheram nenhum repositório do produto) em que ele tem valor para todas as entidades. O valor é o da última análise na janela da release; as linhas de característica gravadas pelo fechamento da release (`release` preenchida) não são análises e ficam fora. `excluded_releases` conta as releases deixadas de fora por falta de valor.
-- `method`: `pearson` ou `spearman`. `non_normal`: quantidade de colunas sem distribuição normal (uma coluna constante conta como não normal).
+- `release_values`: todas as releases do repositório, da mais antiga para a mais nova, com o valor de cada entidade (`null` quando falta) e `used`, se a release entrou em RD.
+- `method`: `pearson` ou `spearman`. `non_normal`: quantidade de colunas sem distribuição normal (uma coluna constante conta como não normal). Em `entities`, `normal` diz se a coluna da entidade tem distribuição normal.
 - `critical_value`: \|r\| a partir do qual o coeficiente é significativo com o número de releases usadas (teste t bicaudal, nível de 5%). Com 20 releases, 0,44.
 - `pairs`: o triângulo de baixo da matriz, cada entidade (`row`) com as que vêm antes dela (`column`), com `coefficient`, `p_value` e `significant` (p < 0,05). Um par com uma entidade sem variação vem com `coefficient` e `p_value` `null` e `significant: false`. Os valores vêm sem arredondamento.
-- Com menos de 2 entidades ou menos de 3 releases com valor, `pairs` vem vazia, `method`, `non_normal` e `critical_value` vêm `null`, e `reason` diz o motivo: `insufficient_entities` ou `insufficient_releases`. Fora isso, `reason` é `null`.
+- Com menos de 2 entidades ou menos de 3 releases com valor, `pairs` vem vazia, `method`, `non_normal`, `critical_value` e o `normal` das entidades vêm `null`, e `reason` diz o motivo: `insufficient_entities` ou `insufficient_releases`. Fora isso, `reason` é `null`.
 
 ```json
 {
   "repository": {"id": 3, "name": "2026.2-MeasureSoftGram-Service"},
   "level": "characteristic",
   "entities": [
-    {"key": "reliability", "name": "Reliability"},
-    {"key": "maintainability", "name": "Maintainability"},
-    {"key": "functional_suitability", "name": "Functional Suitability"}
+    {"key": "reliability", "name": "Reliability", "normal": false},
+    {"key": "maintainability", "name": "Maintainability", "normal": false},
+    {"key": "functional_suitability", "name": "Functional Suitability", "normal": false}
   ],
   "releases": [{"id": 1, "release_name": "R1", "start_at": "...", "end_at": "..."}, "... (20 releases)"],
   "excluded_releases": 1,
+  "release_values": [
+    {
+      "release": {"id": 1, "release_name": "R1", "start_at": "...", "end_at": "..."},
+      "values": {"reliability": 0.63, "maintainability": 0.63, "functional_suitability": 0.45},
+      "used": true
+    },
+    "... (21 releases)"
+  ],
   "method": "spearman",
   "non_normal": 3,
   "critical_value": 0.4438,
@@ -417,3 +427,73 @@ Regras:
   "reason": null
 }
 ```
+
+## Faixas de qualidade do produto (US30.01)
+
+A régua de 0 a 1 que pinta os gráficos e os badges: 5 faixas, da pior para a melhor (E a A), separadas por 4 cortes. O produto guarda só os cortes; um produto que nunca alterou a régua usa os padrões 0,20, 0,40, 0,60 e 0,80, definidos em `organizations/quality_bands.py`. As cores e os nomes das faixas ficam no Front e não são configuráveis.
+
+Permissões: membros da organização (e quem tem acesso a algum repositório do produto) leem; só o `admin` da organização altera ou restaura. Um membro que não é o admin recebe `403` no `PUT` e no `DELETE`; quem não é membro recebe `404`.
+
+#### Faixas do produto
+GET /api/v1/organizations/1/products/1/quality-bands/
+
+- `is_default`: `true` enquanto o produto segue os padrões.
+- `can_edit`: se o usuário é o admin da organização (o Front usa para o modo somente leitura).
+- `bands`: as 5 faixas de E a A. A primeira começa em 0, a última termina em 1, e o `max` de uma é o `min` da seguinte.
+
+```json
+{
+  "is_default": true,
+  "can_edit": true,
+  "bands": [
+    {"key": "E", "min": 0.0, "max": 0.2},
+    {"key": "D", "min": 0.2, "max": 0.4},
+    {"key": "C", "min": 0.4, "max": 0.6},
+    {"key": "B", "min": 0.6, "max": 0.8},
+    {"key": "A", "min": 0.8, "max": 1.0}
+  ]
+}
+```
+
+#### Alterar as faixas
+PUT /api/v1/organizations/1/products/1/quality-bands/
+
+O corpo é o `bands` do `GET`, com os novos limites (até duas casas decimais). Responde como o `GET`. Enviar exatamente os padrões volta o produto a `is_default: true`.
+
+```json
+{
+  "bands": [
+    {"key": "E", "min": 0, "max": 0.2},
+    {"key": "D", "min": 0.2, "max": 0.4},
+    {"key": "C", "min": 0.4, "max": 0.7},
+    {"key": "B", "min": 0.7, "max": 0.8},
+    {"key": "A", "min": 0.8, "max": 1}
+  ]
+}
+```
+
+Uma régua inválida recebe `400` e não grava nada. `errors` traz um item por faixa e campo, com o motivo:
+
+| Caso | `band` | `field` | `detail` |
+|---|---|---|---|
+| Faixas fora da ordem E a A, faltando ou sobrando | `null` | `key` | Envie as 5 faixas na ordem E, D, C, B e A. |
+| Corpo sem `bands`, ou faixa que não é objeto | `null` | `bands` | Envie as 5 faixas na ordem E, D, C, B e A. |
+| Valor fora de 0 a 1 | a faixa | `min`/`max` | Use um valor entre 0 e 1. |
+| Valor que não é número, nulo ou ausente | a faixa | `min`/`max` | Use um número entre 0 e 1. |
+| Mais de duas casas decimais | a faixa | `min`/`max` | Use no máximo duas casas decimais. |
+| Fim menor ou igual ao início da faixa | a faixa | `max` | O limite precisa ser maior que 0,40. |
+| Fim da faixa B igual a 1 (a faixa A fica vazia) | `B` | `max` | O limite precisa ser menor que 1,00. |
+| Faixa que não começa onde a anterior termina (buraco ou sobreposição) | a faixa | `min` | A faixa D começa onde a faixa E termina (0,20). |
+| Faixa E que não começa em 0 / faixa A que não termina em 1 | `E` / `A` | `min` / `max` | A faixa E começa em 0. / A faixa A termina em 1. |
+
+```json
+{
+  "detail": "As faixas não foram salvas.",
+  "errors": [{"band": "C", "field": "max", "detail": "O limite precisa ser maior que 0,40."}]
+}
+```
+
+#### Restaurar os padrões
+DELETE /api/v1/organizations/1/products/1/quality-bands/
+
+Limpa a configuração do produto e responde como o `GET`, com `is_default: true`.

@@ -77,7 +77,6 @@ THIRD_PARTY_APPS = [
     "allauth.socialaccount",
     "allauth.socialaccount.providers.github",
     "allauth.socialaccount.providers.gitlab",
-    "django_apscheduler",
     "drf_yasg",
 ]
 
@@ -216,6 +215,22 @@ SWAGGER_SETTINGS = {
         }
     },
     "USE_SESSION_AUTH": False,
+    "DEFAULT_INFO": "config.swagger.api_info",
+    # os padrões do drf_yasg, com o ReferencingSerializerInspector trocado pelo que marca x-nullable no $ref
+    "DEFAULT_FIELD_INSPECTORS": [
+        "drf_yasg.inspectors.CamelCaseJSONFilter",
+        "drf_yasg.inspectors.RecursiveFieldInspector",
+        "config.swagger_inspectors.NullableReferencingSerializerInspector",
+        "drf_yasg.inspectors.ChoiceFieldInspector",
+        "drf_yasg.inspectors.FileFieldInspector",
+        "drf_yasg.inspectors.DictFieldInspector",
+        "drf_yasg.inspectors.JSONFieldInspector",
+        "drf_yasg.inspectors.HiddenFieldInspector",
+        "drf_yasg.inspectors.RelatedFieldInspector",
+        "drf_yasg.inspectors.SerializerMethodFieldInspector",
+        "drf_yasg.inspectors.SimpleFieldInspector",
+        "drf_yasg.inspectors.StringDefaultFieldInspector",
+    ],
 }
 
 # allauth related configs
@@ -229,6 +244,9 @@ GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "")
 GITHUB_SECRET = os.getenv("GITHUB_SECRET", "")
 GITLAB_CLIENT_ID = os.getenv("GITLAB_CLIENT_ID", "")
 GITLAB_SECRET = os.getenv("GITLAB_SECRET", "")
+# Bases das APIs dos provedores; o E2E de sistema aponta as duas para um servidor falso.
+GITLAB_BASE_URL = os.getenv("GITLAB_BASE_URL", "https://gitlab.com").rstrip("/")
+GITHUB_API_URL = os.getenv("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 
 # First key encrypts new values; remaining keys allow reading during rotation.
 GITHUB_TOKEN_ENCRYPTION_KEYS = [
@@ -253,6 +271,7 @@ SOCIALACCOUNT_PROVIDERS = {
         ],
     },
     "gitlab": {
+        "GITLAB_URL": GITLAB_BASE_URL,
         "APP": {
             "client_id": os.getenv("GITLAB_CLIENT_ID", ""),
             "secret": os.getenv("GITLAB_SECRET", ""),
@@ -317,20 +336,6 @@ GITHUB_SUPPORTED_MEASURES = [
     },
     {"ci_feedback_time": {"metrics": ["sum_ci_feedback_times", "total_builds"]}},
 ]
-
-SCHEDULER_CONFIG = {
-    "apscheduler.jobstores.default": {
-        "class": "django_apscheduler.jobstores:DjangoJobStore",
-    },
-    "apscheduler.executors.default": {
-        "class": "apscheduler.executors.pool:ThreadPoolExecutor",
-        "max_workers": "1",
-    },
-    "apscheduler.job_defaults.coalesce": "false",
-    "apscheduler.job_defaults.max_instances": "1",
-    "apscheduler.timezone": "America/Sao_Paulo",
-}
-SCHEDULER_AUTOSTART = True
 
 LOGGING = {
     "version": 1,

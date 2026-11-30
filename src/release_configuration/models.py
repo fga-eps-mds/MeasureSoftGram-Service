@@ -9,6 +9,9 @@ from subcharacteristics.models import SupportedSubCharacteristic
 from utils.exceptions import InvalidReleaseConfigurationException
 
 
+RELEASE_CONFIGURATION_EDIT_NOT_ALLOWED = "It's not allowed to edit a release-configuration"
+
+
 class ImmutableQuerySet(models.QuerySet):
     """
     QuerySet que garante a imutabilidade de ReleaseConfiguration mesmo pelos
@@ -22,10 +25,10 @@ class ImmutableQuerySet(models.QuerySet):
     """
 
     def update(self, *args, **kwargs):
-        raise ValueError("It's not allowed to edit a release-configuration")
+        raise ValueError(RELEASE_CONFIGURATION_EDIT_NOT_ALLOWED)
 
     def bulk_update(self, *args, **kwargs):
-        raise ValueError("It's not allowed to edit a release-configuration")
+        raise ValueError(RELEASE_CONFIGURATION_EDIT_NOT_ALLOWED)
 
 
 class ReleaseConfiguration(models.Model):
@@ -64,7 +67,7 @@ class ReleaseConfiguration(models.Model):
         está sendo criada ou editada é ou não válida
         """
         if self.id:
-            raise ValueError("It's not allowed to edit a release-configuration")
+            raise ValueError(RELEASE_CONFIGURATION_EDIT_NOT_ALLOWED)
 
         self.validate_measures(self.data)
         self.validate_measures_weights(self.data)
@@ -361,3 +364,39 @@ class ReleaseConfiguration(models.Model):
                         )
                     except Exception as e:
                         raise InvalidReleaseConfigurationException(f"Invalid Threshold! {str(measure)} {str(e)}")
+
+
+class ReleaseConfigurationComparison(models.Model):
+    """
+    Registro imutável das comparações par a par (AHP) e do CR associados a uma
+    ReleaseConfiguration, armazenado fora do campo `data` para não interferir nos
+    schemas do Core durante o cálculo do TSQMI.
+    """
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    objects = ImmutableQuerySet.as_manager()
+
+    release_configuration = models.OneToOneField(
+        to="release_configuration.ReleaseConfiguration",
+        related_name="ahp_comparison",
+        on_delete=models.CASCADE,
+    )
+    created_by = models.ForeignKey(
+        to="accounts.CustomUser",
+        related_name="release_configuration_comparisons",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+    groups = models.JSONField()
+
+    def __str__(self):
+        return f"ID: {self.id}, ReleaseConfiguration: {self.release_configuration_id}"
+
+    def save(self, *args, **kwargs):
+        if self.id:
+            raise ValueError(RELEASE_CONFIGURATION_EDIT_NOT_ALLOWED)
+        super().save(*args, **kwargs)

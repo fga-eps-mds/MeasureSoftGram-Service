@@ -33,6 +33,22 @@ def resolve_release_configuration(
        (a mais recente / vigente).
     """
     if release is not None:
+        from math_model.models import QualityAnalysis
+        from releases.analysis_window import filter_release_window
+
+        analysis = (
+            filter_release_window(
+                QualityAnalysis.objects.filter(
+                    repository__product=product,
+                    release_configuration__product=product,
+                ),
+                release,
+            )
+            .select_related("release_configuration")
+            .first()
+        )
+        if analysis is not None:
+            return analysis.release_configuration
         config = product.release_configuration.filter(
             created_at__lte=release.end_at,
         ).first()

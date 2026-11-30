@@ -18,7 +18,7 @@ class CalculateNormDiffTestCase(SimpleTestCase):
         self.assertIsNotNone(calculate_norm_diff(PLANNED, accomplished))
 
     def test_returns_none_when_sizes_differ(self):
-        with self.assertLogs("releases.service", level="WARNING") as logs:
+        with self.assertLogs("releases.planned_accomplished", level="WARNING") as logs:
             result = calculate_norm_diff(PLANNED, [{"name": "reliability", "value": 0.5}])
 
         self.assertIsNone(result)
@@ -30,7 +30,7 @@ class CalculateNormDiffTestCase(SimpleTestCase):
             {"name": "usability", "value": 0.5},
         ]
 
-        with self.assertLogs("releases.service", level="WARNING") as logs:
+        with self.assertLogs("releases.planned_accomplished", level="WARNING") as logs:
             result = calculate_norm_diff(PLANNED, accomplished)
 
         self.assertIsNone(result)
@@ -42,7 +42,7 @@ class CalculateNormDiffTestCase(SimpleTestCase):
             {"name": "maintainability", "value": 0.5},
         ]
 
-        with self.assertLogs("releases.service", level="WARNING") as logs:
+        with self.assertLogs("releases.planned_accomplished", level="WARNING") as logs:
             result = calculate_norm_diff(PLANNED, accomplished)
 
         self.assertIsNone(result)
@@ -56,7 +56,7 @@ class CalculateNormDiffTestCase(SimpleTestCase):
             {"name": "maintainability", "value": 0.5},
         ]
 
-        with self.assertLogs("releases.service", level="WARNING") as logs:
+        with self.assertLogs("releases.planned_accomplished", level="WARNING") as logs:
             result = calculate_norm_diff(zero_goal, accomplished)
 
         self.assertIsNone(result)

@@ -96,3 +96,15 @@ class APITestCaseExpanded(APITestCase):
             return get_user_model().objects.create(**maybe_user)
 
         return check_user[0]
+
+
+def create_test_analysis(repository, created_at=None):
+    """Cria QualityAnalysis para testes sem precisar montar payload completo."""
+    from django.utils import timezone
+    from math_model.models import QualityAnalysis
+
+    at = created_at or timezone.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    return QualityAnalysis.objects.get_or_create(
+        repository=repository,
+        created_at=at,
+    )[0]

@@ -107,3 +107,8 @@ class CalculatedMeasure(models.Model):
         related_name="calculated_measures",
         on_delete=models.CASCADE,
     )
+    analysis = models.ForeignKey(
+        to="math_model.QualityAnalysis",
+        related_name="calculated_measures",
+        on_delete=models.CASCADE,
+    )
