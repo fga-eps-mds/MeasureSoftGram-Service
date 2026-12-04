@@ -3,6 +3,7 @@ from io import StringIO
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
@@ -44,6 +45,19 @@ class SeedDemoDataTestCase(APITestCaseExpanded):
         self.assertTrue(CollectedMetric.objects.filter(repository=self.repository).exists())
         self.assertTrue(CalculatedCharacteristic.objects.filter(repository=self.repository).exists())
         self.assertTrue(TSQMI.objects.filter(repository=self.repository).exists())
+
+    def test_default_cleanup_preserves_unselected_real_repository(self):
+        self.run_seed()
+        ids = list(self.repository.quality_analyses.values_list("pk", flat=True))
+        call_command("seed_demo_data", days=2, clean_all=True, stdout=StringIO())
+        self.assertEqual(list(self.repository.quality_analyses.values_list("pk", flat=True)), ids)
+
+    def test_unknown_repository_is_reported_before_any_cleanup(self):
+        self.run_seed()
+        ids = list(self.repository.quality_analyses.values_list("pk", flat=True))
+        with self.assertRaisesRegex(CommandError, "não encontrados"):
+            call_command("seed_demo_data", repos=f"{self.repository.name},missing", clean_all=True)
+        self.assertEqual(list(self.repository.quality_analyses.values_list("pk", flat=True)), ids)
 
     def test_short_period_has_at_least_two_analyses(self):
         self.run_seed(days=2)

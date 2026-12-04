@@ -120,33 +120,82 @@ Para popular os dados iniciais de entidades suportadas e os dados de demonstraç
 make seed
 ```
 
-O `seed_demo_data` gera, para cada repositório, uma análise a cada 3 dias nos últimos 180 dias. Cada análise traz TSQMI, características e as 4 métricas do GitHub (`total_issues`, `resolved_issues`, `sum_ci_feedback_times` e `total_builds`), gravadas com `qualifier = TRK` nas mesmas datas, como numa coleta real. O seed também cria 4 releases trimestrais por produto (`v2025.1.0` a `v2025.4.0`), com cerca de 15 análises cada. As métricas do GitHub usam semente fixa e saem iguais a cada execução.
+A demonstração usa o mesmo pipeline da Action: cada `QualityAnalysis` (AQ) tem métricas,
+medidas, subcaracterísticas, características e TSQMI com o mesmo `analysis_id`, repositório
+e instante de coleta, além da configuração usada. O payload inclui dívida técnica
+(`sqale_debt_ratio`); as notas das badges A–E também são calculadas pelo Core. O exemplo
+N/A permanece sem análise.
 
-Opções do comando (`docker compose exec service python manage.py seed_demo_data ...`):
+O `load_initial_data --fake-data` cria duas releases contínuas por produto e 35 análises
+por repositório comum: histórico a cada três dias, amostras nos limites das releases e
+uma coleta anterior à primeira janela. As badges usam uma AQ completa por faixa.
+A AQ não tem FK para release: a consulta compara seu `created_at` com `[start_at, end_at]`
+em data local. Uma coleta fora da janela permanece no histórico do repositório.
+
+Sem `--fake-data` ou `CREATE_FAKE_DATA=TRUE`, o comando carrega somente a metodologia.
+Produção mantém `CREATE_FAKE_DATA=FALSE`. Nenhum administrador é criado sem `SUPERADMIN_*`.
+O usuário de demonstração vem de `SEED_GITHUB_USERNAME` e `SEED_GITHUB_EMAIL`.
+
+#### Reconstruir a massa de homologação (Task 36.05)
+
+Execute na instalação do Service que recebeu a 36.06 e esta alteração. Faça um backup
+antes de reconstruir a massa:
+
+```bash
+docker compose exec -T db sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > homolog-antes-msg36.dump
+docker compose exec service python manage.py migrate
+docker compose exec service python manage.py load_initial_data --reset-demo-analyses
+docker compose exec service python manage.py check_demo_analyses
+```
+
+O reset apaga as AQs antigas e suas cinco camadas em cascata **somente nas organizações
+locais de demonstração**. Organizações importadas do GitHub ou GitLab são preservadas,
+mesmo quando têm nomes iguais aos exemplos. As releases existentes são preservadas.
+A limpeza e a recarga formam uma transação: se o cálculo falhar, a massa anterior volta.
+Repetir o reset mantém as contagens, sem acumular análises.
+
+`check_demo_analyses` é uma auditoria sem escrita. Falha com código de saída diferente de
+zero se encontrar camada ausente, repositório ou timestamp divergente, AQ parcial,
+configuração ausente/de outro produto, nota fora de [0, 1] ou timeline descontínua.
+Também informa quantas AQs estão dentro e fora das janelas/seleções de releases.
+Dados falsos antigos em produtos reais, sem identificação de origem, exigem avaliação
+separada; o reset não tenta adivinhar quais registros devem ser removidos.
+
+Na homologação, confira as duas releases e os dados de realizado/TSQMI por repositório.
+O primeiro dia e o último dia de cada janela devem incluir as respectivas AQs. A coleta
+anterior à primeira release deve aparecer no histórico do repositório e ficar fora das
+releases. Confira também as badges A–E e N/A. A auditoria não substitui essa validação visual.
+
+#### Histórico adicional
+
+O `seed_demo_data` gera coletas a cada três dias nos últimos 180 dias. Por padrão, seleciona
+somente repositórios locais de demonstração, preservando os exemplos de badges. Pula
+repositórios que já possuem AQ. Quando o produto ainda não possui release, cria uma
+janela para o período; mantém planejamentos existentes.
+
+Opções (`docker compose exec service python manage.py seed_demo_data ...`):
 
 - `--days N`: dias de histórico (padrão 180).
-- `--repos "repo-a,repo-b"`: só os repositórios informados.
-- `--clean-all`: apaga características, subcaracterísticas, medidas e métricas coletadas (inclusive as `TRK`) dos repositórios antes de recriar.
-- `--clean-tsqmi`: apaga o TSQMI dos repositórios antes de recriar.
-
-Numa base que já tinha análises, as antigas continuam lá e se somam às do seed. Para começar do zero: `make clear`, `make setup` e `make seed`.
+- `--repos "repo-a,repo-b"`: seleciona explicitamente os nomes, inclusive fora das organizações de demo; use com cuidado ao limpar.
+- `--clean-all`: remove AQs dos repositórios selecionados e recria todas as cinco camadas juntas.
+- `--clean-tsqmi`: alias de `--clean-all`; não remove uma camada isolada.
 
 #### Conferir o nível Métrica da Distribuição Estatística
 
-No front, abra um produto, escolha a release `v2025.4.0` e um repositório, vá em **Distribuição Estatística** e selecione o nível **Métrica** com `total_issues` (ou outra métrica do GitHub). Devem aparecer o histograma, a densidade e a dispersão na escala da métrica.
+No front, abra um produto, escolha a segunda release de demonstração e um repositório, vá em **Distribuição Estatística** e selecione o nível **Métrica** com `total_issues` (ou outra métrica do GitHub). Devem aparecer o histograma, a densidade e a dispersão na escala da métrica.
 
 Pela API, com o token de um membro da organização (o `msgramteste`, criado pelo `load_initial_data`):
 
 ```bash
-# ids de organização, produto, release e repositórios das releases trimestrais mais recentes
-docker compose exec service python manage.py shell -c "from releases.models import Release; [print(r.product.organization_id, r.product_id, r.id, r.release_name, list(r.product.repositories.values_list('id', 'name'))) for r in Release.objects.filter(release_name='v2025.4.0')]"
+# ids da segunda release de demonstração e dos repositórios do produto
+docker compose exec service python manage.py shell -c "from releases.models import Release; [print(r.product.organization_id, r.product_id, r.id, r.release_name, list(r.product.repositories.values_list('id', 'name'))) for r in Release.objects.filter(release_name__endswith=' - Release 2')]"
 
 TOKEN=$(docker compose exec -T service python manage.py drf_create_token msgramteste | awk '{print $3}')
 curl -H "Authorization: Token $TOKEN" \
   "http://localhost:8080/api/v1/organizations/<org>/products/<produto>/analysis-distribution/?release_id=<release>&repository_id=<repositorio>&level=metric&key=total_issues"
 ```
 
-A resposta traz em `entity.analyses` uma análise por coleta da release, com valores diferentes. Os parâmetros do endpoint estão em [src/endpoints.md](src/endpoints.md#distribuição-entre-as-análises-us2103).
+A resposta traz em `entity.analyses` uma análise por coleta da release, com os valores na escala original da métrica. Os parâmetros do endpoint estão em [src/endpoints.md](src/endpoints.md#distribuição-entre-as-análises-us2103).
 
 ### 5. Configurar os Git Hooks (Pre-commit)
 

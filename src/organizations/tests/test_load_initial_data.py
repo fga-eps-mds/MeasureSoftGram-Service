@@ -11,7 +11,8 @@ from django.test import TestCase, TransactionTestCase, override_settings
 
 from characteristics.models import BalanceMatrix, CalculatedCharacteristic, SupportedCharacteristic
 from measures.models import CalculatedMeasure, SupportedMeasure
-from organizations.management.commands.load_initial_data import BADGE_DEMO_REPOSITORIES, Command
+from organizations.management.commands.load_initial_data import BADGE_DEMO_REPOSITORIES, DEMO_ANALYSIS_OFFSETS, Command
+from organizations.quality_bands import build_bands, get_band, get_limits
 from organizations.management.commands.utils import create_balance_matrix
 from goals.models import Goal
 from organizations.models import Organization, Product, Repository
@@ -75,13 +76,19 @@ class LoadInitialDataBadgeDemoTestCase(APITestCaseExpanded):
                 expected_characteristic_count,
             )
             self.assertEqual(
-                repository.calculated_tsqmis.first().value,
-                expected_values[grade],
+                get_band(repository.calculated_tsqmis.first().value, build_bands(get_limits(repository.product)))[
+                    "key"
+                ],
+                grade,
             )
-            self.assertEqual(
-                set(repository.calculated_characteristics.values_list("value", flat=True)),
-                {expected_values[grade]},
-            )
+            analysis = repository.quality_analyses.get()
+            self.assertFalse(analysis.is_partial)
+            self.assertEqual(analysis.missing_inputs, [])
+            self.assertTrue(analysis.collected_metrics.exists())
+            self.assertTrue(analysis.calculated_measures.exists())
+            self.assertTrue(analysis.calculated_subcharacteristics.exists())
+            for characteristic in repository.calculated_characteristics.all():
+                self.assertAlmostEqual(characteristic.value, expected_values[grade], delta=0.002)
 
     def test_handle_enters_badge_demo_branch(
         self,
@@ -135,7 +142,7 @@ class LoadInitialDataFakeDataTestCase(APITestCaseExpanded):
     def test_create_fake_tsqmi_data_creates_entries(self):
         self.command.fake_data = True
         self.command.create_fake_analyses(self.repository)
-        self.assertEqual(self.repository.calculated_tsqmis.count(), 30)
+        self.assertEqual(self.repository.calculated_tsqmis.count(), len(DEMO_ANALYSIS_OFFSETS))
 
     @override_settings(CREATE_FAKE_DATA=False)
     def test_create_fake_tsqmi_data_skips_when_disabled(self):
@@ -169,6 +176,7 @@ class LoadInitialDataFakeDataTestCase(APITestCaseExpanded):
             "non_complex_file_density",
             "commented_file_density",
             "duplication_absense",
+            "technical_debt_ratio",
             "team_throughput",
             "ci_feedback_time",
         }
@@ -340,7 +348,7 @@ class LoadInitialDataProtegeDadosReaisTestCase(TransactionTestCase):
         self.assertTrue(QualityAnalysis.objects.filter(pk=real.pk).exists())
         demo = Repository.objects.get(name="2022-1-MeasureSoftGram-Service")
         analyses = list(demo.quality_analyses.all())
-        self.assertEqual(len(analyses), 30)
+        self.assertEqual(len(analyses), len(DEMO_ANALYSIS_OFFSETS))
         for analysis in analyses:
             self.assertTrue(analysis.collected_metrics.exists())
             self.assertTrue(analysis.calculated_measures.exists())
@@ -348,11 +356,41 @@ class LoadInitialDataProtegeDadosReaisTestCase(TransactionTestCase):
             self.assertTrue(analysis.calculated_characteristics.exists())
             self.assertEqual(analysis.tsqmis.count(), 1)
             self.assertIsNotNone(analysis.release_configuration_id)
+            self.assertFalse(analysis.is_partial, analysis.missing_inputs)
+        from releases.analysis_window import get_release_analyses
+
+        releases = Release.objects.filter(product=demo.product).order_by("start_at")
+        covered = set()
+        for release in releases:
+            window = get_release_analyses(release, [demo.pk])
+            self.assertTrue(window.exists())
+            covered.update(window.values_list("pk", flat=True))
+        self.assertTrue(demo.quality_analyses.exclude(pk__in=covered).exists())
+        call_command("check_demo_analyses")
         previous_ids = [analysis.pk for analysis in analyses]
         call_command("load_initial_data", reset_demo_analyses=True)
         self.assertFalse(QualityAnalysis.objects.filter(pk__in=previous_ids).exists())
-        self.assertEqual(demo.quality_analyses.count(), 30)
+        self.assertEqual(demo.quality_analyses.count(), len(DEMO_ANALYSIS_OFFSETS))
         self.assertTrue(QualityAnalysis.objects.filter(pk=real.pk).exists())
+
+    def test_failed_reset_restores_previous_analyses(self):
+        from math_model.models import QualityAnalysis
+
+        demo_org = Organization.objects.create(name="fga-eps-mds")
+        demo_product = Product.objects.create(name="Demo", organization=demo_org)
+        demo = Repository.objects.create(name="Demo repo", product=demo_product)
+        previous = QualityAnalysis.objects.create(repository=demo)
+        with (
+            patch.object(Command, "create_fake_organizations"),
+            patch.object(Command, "create_fake_products"),
+            patch.object(Command, "create_fake_repositories"),
+            patch.object(Command, "create_badge_demo_repositories", return_value={}),
+            patch.object(Command, "create_fake_analyses", side_effect=RuntimeError("calculation failed")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "calculation failed"):
+                call_command("load_initial_data", reset_demo_analyses=True)
+        self.assertTrue(QualityAnalysis.objects.filter(pk=previous.pk).exists())
+        self.assertFalse(Release.objects.filter(product=demo_product).exists())
 
 
 class LoadInitialDataSuperadminTestCase(TestCase):
