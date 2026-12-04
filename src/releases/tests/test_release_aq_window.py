@@ -243,3 +243,162 @@ class ReleaseAnalysisWindowAndTimelineTestCase(APITestCaseExpanded):
             format="json",
         )
         self.assertEqual(explicit.status_code, 201, explicit.json())
+
+    def test_create_release_rejects_partial_overlap_by_end_at(self):
+        from rest_framework.exceptions import ValidationError
+
+        from releases.serializers import ReleaseSerializer
+
+        tz = timezone.get_current_timezone()
+        existing = Release.objects.create(
+            release_name="Existente",
+            start_at=timezone.make_aware(datetime(2026, 6, 10, 0, 0), tz),
+            end_at=timezone.make_aware(datetime(2026, 6, 20, 0, 0), tz),
+            created_by=self.user,
+            product=self.product,
+            goal=self.goal,
+        )
+
+        serializer = ReleaseSerializer()
+        with self.assertRaises(ValidationError):
+            serializer.verify_fields_releases(
+                [existing],
+                timezone.make_aware(datetime(2026, 6, 1, 0, 0), tz),
+                timezone.make_aware(datetime(2026, 6, 15, 0, 0), tz),
+                "Sobreposicao parcial",
+            )
+
+    def test_create_release_closing_active_release_sets_previous_yesterday_and_new_today(self):
+        tz = timezone.get_current_timezone()
+        today = timezone.localdate()
+        yesterday = today - timedelta(days=1)
+
+        active = Release.objects.create(
+            release_name="Ativa",
+            start_at=timezone.make_aware(datetime.combine(today - timedelta(days=5), datetime.min.time()), tz),
+            end_at=timezone.make_aware(datetime.combine(today + timedelta(days=5), datetime.min.time()), tz),
+            created_by=self.user,
+            product=self.product,
+            goal=self.goal,
+        )
+
+        response = self.client.post(
+            self.url_default,
+            data={
+                "release_name": "Nova Hoje",
+                "end_at": (today + timedelta(days=10)).isoformat(),
+                "close_active_release": True,
+                "goal": self.goal.id,
+                "repositories_ids": [self.repository.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.json())
+        active.refresh_from_db()
+        self.assertEqual(timezone.localdate(active.end_at), yesterday)
+        self.assertTrue(response.json()["start_at"].startswith(today.isoformat()))
+
+    def test_create_release_closing_active_release_started_today_is_rejected(self):
+        tz = timezone.get_current_timezone()
+        today = timezone.localdate()
+
+        active_today = Release.objects.create(
+            release_name="Iniciada Hoje",
+            start_at=timezone.make_aware(datetime.combine(today, datetime.min.time()), tz),
+            end_at=timezone.make_aware(datetime.combine(today + timedelta(days=5), datetime.min.time()), tz),
+            created_by=self.user,
+            product=self.product,
+            goal=self.goal,
+        )
+
+        response = self.client.post(
+            self.url_default,
+            data={
+                "release_name": "Nova Hoje Bloqueada",
+                "end_at": (today + timedelta(days=10)).isoformat(),
+                "close_active_release": True,
+                "goal": self.goal.id,
+                "repositories_ids": [self.repository.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        active_today.refresh_from_db()
+        self.assertEqual(timezone.localdate(active_today.end_at), today + timedelta(days=5))
+        self.assertEqual(Release.objects.filter(product=self.product).count(), 1)
+
+    def test_create_release_closing_active_release_with_future_release_is_rejected(self):
+        tz = timezone.get_current_timezone()
+        today = timezone.localdate()
+
+        Release.objects.create(
+            release_name="Futura",
+            start_at=timezone.make_aware(datetime.combine(today + timedelta(days=2), datetime.min.time()), tz),
+            end_at=timezone.make_aware(datetime.combine(today + timedelta(days=10), datetime.min.time()), tz),
+            created_by=self.user,
+            product=self.product,
+            goal=self.goal,
+        )
+
+        response = self.client.post(
+            self.url_default,
+            data={
+                "release_name": "Nova Hoje Invalida",
+                "end_at": (today + timedelta(days=15)).isoformat(),
+                "close_active_release": True,
+                "goal": self.goal.id,
+                "repositories_ids": [self.repository.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_create_release_with_close_active_release_when_none_or_finished_follows_normal_flow(self):
+        today = timezone.localdate()
+
+        # Sem release prévia: ainda exige start_at normalmente
+        first_without_start = self.client.post(
+            self.url_default,
+            data={
+                "release_name": "Primeira Sem Start",
+                "end_at": (today - timedelta(days=2)).isoformat(),
+                "close_active_release": True,
+                "goal": self.goal.id,
+                "repositories_ids": [self.repository.id],
+            },
+            format="json",
+        )
+        self.assertEqual(first_without_start.status_code, 400)
+
+        # Cria release já finalizada no passado
+        first = self.client.post(
+            self.url_default,
+            data={
+                "release_name": "Passada",
+                "start_at": (today - timedelta(days=10)).isoformat(),
+                "end_at": (today - timedelta(days=3)).isoformat(),
+                "close_active_release": True,
+                "goal": self.goal.id,
+                "repositories_ids": [self.repository.id],
+            },
+            format="json",
+        )
+        self.assertEqual(first.status_code, 201, first.json())
+
+        # Com release já finalizada, close_active_release=True segue linha do tempo contínua normal
+        second = self.client.post(
+            self.url_default,
+            data={
+                "release_name": "Continua Normal",
+                "end_at": (today + timedelta(days=5)).isoformat(),
+                "close_active_release": True,
+                "goal": self.goal.id,
+                "repositories_ids": [self.repository.id],
+            },
+            format="json",
+        )
+        self.assertEqual(second.status_code, 201, second.json())
+        self.assertTrue(second.json()["start_at"].startswith((today - timedelta(days=2)).isoformat()))

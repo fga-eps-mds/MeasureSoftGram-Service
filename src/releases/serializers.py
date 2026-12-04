@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta
+
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -22,6 +24,7 @@ class ReleaseSerializer(serializers.ModelSerializer):
         many=True,
         required=True,
     )
+    close_active_release = serializers.BooleanField(required=False, default=False, write_only=True)
 
     class Meta:
         model = Release
@@ -35,6 +38,7 @@ class ReleaseSerializer(serializers.ModelSerializer):
             "goal",
             "description",
             "repositories_ids",
+            "close_active_release",
         )
         read_only_fields = ("created_by", "product")
         extra_kwargs = {
@@ -42,17 +46,50 @@ class ReleaseSerializer(serializers.ModelSerializer):
         }
 
     def verify_fields_releases(self, releases, date_start, date_end, release_name):
-        if date_start > date_end:
+        start_date = _to_local_date(date_start)
+        end_date = _to_local_date(date_end)
+
+        if start_date > end_date:
             raise serializers.ValidationError({"message": "The start date must be less than the end date"})
 
         for release in releases:
-            if date_start >= release.start_at and date_start <= release.end_at:
+            rel_start = _to_local_date(release.start_at)
+            rel_end = _to_local_date(release.end_at)
+            if rel_start <= start_date <= rel_end:
                 raise serializers.ValidationError(
                     {"message": "The start date must be greater than the start date of the previous release"}
                 )
+            if start_date <= rel_end and end_date >= rel_start:
+                raise serializers.ValidationError({"message": "Release dates overlap with an existing release"})
 
             if release_name == release.release_name:
                 raise serializers.ValidationError({"message": "The release name must be unique"})
+
+    def _close_active_release_for_today(self, product):
+        today = timezone.localdate()
+        tz = timezone.get_current_timezone()
+        latest_release = Release.objects.select_for_update().filter(product=product).order_by("-end_at", "-id").first()
+        if latest_release is None:
+            return None
+
+        latest_start = _to_local_date(latest_release.start_at)
+        latest_end = _to_local_date(latest_release.end_at)
+
+        if latest_start > today:
+            raise serializers.ValidationError({"message": "Não é possível encerrar uma release futura."})
+
+        if latest_start <= today <= latest_end:
+            if latest_start >= today:
+                raise serializers.ValidationError(
+                    {"message": "Não é possível encerrar uma release iniciada hoje para criar uma nova release."}
+                )
+
+            yesterday = today - timedelta(days=1)
+            latest_release.end_at = timezone.make_aware(datetime.combine(yesterday, datetime.min.time()), tz)
+            latest_release.save(update_fields=["end_at"])
+            return timezone.make_aware(datetime.combine(today, datetime.min.time()), tz)
+
+        return None
 
     @transaction.atomic
     def create(self, validated_data):
@@ -63,6 +100,12 @@ class ReleaseSerializer(serializers.ModelSerializer):
             product = Product.objects.get(id=view.kwargs["product_pk"])
 
         Product.objects.select_for_update().get(pk=product.pk)
+        close_active_release = validated_data.pop("close_active_release", False)
+        if close_active_release:
+            today_start = self._close_active_release_for_today(product)
+            if today_start is not None and validated_data.get("start_at") is None:
+                validated_data["start_at"] = today_start
+
         expected_start = get_next_release_start_at(product)
         provided_start = validated_data.get("start_at")
 

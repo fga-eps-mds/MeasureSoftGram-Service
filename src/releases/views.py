@@ -37,6 +37,7 @@ from releases.response_serializers import (
     EntityAnalysisSerializer,
     EntityCatalogSerializer,
     EntityMatrixSerializer,
+    NextStartDateSerializer,
     ReleaseAnalysisDataSerializer,
     ReleaseRepositoriesTsqmiSerializer,
     ReleaseSummarySerializer,
@@ -76,7 +77,8 @@ class ReleaseModelViewSet(UserScopedMixin, viewsets.ModelViewSet):
             .prefetch_related(Prefetch("repositories", queryset=visible))
         )
 
-    @action(detail=False, methods=["get"], url_path="next-start-date")
+    @swagger_auto_schema(responses={200: NextStartDateSerializer})
+    @action(detail=False, methods=["get"], url_path="next-start-date", pagination_class=None)
     def next_start_date(self, request, *args, **kwargs):
         product = self.get_product()
         next_start = get_next_release_start_at(product)
