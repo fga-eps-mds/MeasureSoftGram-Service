@@ -133,8 +133,16 @@ A AQ não tem FK para release: a consulta compara seu `created_at` com `[start_a
 em data local. Uma coleta fora da janela permanece no histórico do repositório.
 
 Sem `--fake-data` ou `CREATE_FAKE_DATA=TRUE`, o comando carrega somente a metodologia.
-Produção mantém `CREATE_FAKE_DATA=FALSE`. Nenhum administrador é criado sem `SUPERADMIN_*`.
+Produção mantém `CREATE_FAKE_DATA=FALSE` (sem dados de demonstração e sem usuário `admin/admin`).
+Nenhum administrador é criado sem `SUPERADMIN_*`.
 O usuário de demonstração vem de `SEED_GITHUB_USERNAME` e `SEED_GITHUB_EMAIL`.
+
+Outros comandos de gerenciamento úteis para saneamento e testes (BUG05.04 / E2E de sistema):
+
+- `python manage.py limpar_seed_demo`: remove os dados de demonstração locais sem afetar organizações reais importadas do GitHub/GitLab.
+- `python manage.py seed_e2e`: prepara a massa determinística usada pela suíte E2E de sistema na Platform (`sis-01` a `sis-05`).
+
+> **Pesos qualitativos (AHP):** as comparações par a par e a razão de consistência (CR) são armazenadas de forma imutável em `ReleaseConfigurationComparison` (relacionada 1:1 com `ReleaseConfiguration`), expostas nos endpoints `ahp/scale` e `ahp/calculate` do produto.
 
 #### Reconstruir a massa de homologação (Task 36.05)
 
