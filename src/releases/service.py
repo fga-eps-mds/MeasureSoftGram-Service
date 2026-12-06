@@ -32,6 +32,41 @@ from releases.planned_accomplished import (  # noqa: F401
 )
 
 
+def get_latest_release(product):
+    """Última janela do produto, inclusive quando já encerrada pelo prazo."""
+    return Release.objects.filter(product=product).order_by("-end_at", "-id").first()
+
+
+def is_release_deletable(release):
+    """Somente a última janela pode sair da timeline; não depende da vigência."""
+    if hasattr(release, "_latest_release_id"):
+        return release.pk == release._latest_release_id
+    latest = get_latest_release(release.product_id)
+    return latest is not None and latest.pk == release.pk
+
+
+def is_release_active(release):
+    """A última janela é ativa apenas durante seus dias locais inclusivos."""
+    today = timezone.localdate()
+    return is_release_deletable(release) and timezone.localdate(release.start_at) <= today <= timezone.localdate(
+        release.end_at
+    )
+
+
+def get_active_release_for_repository(repository):
+    """Resolve a janela ativa do produto respeitando a seleção de repositórios.
+
+    Uma seleção vazia é o contrato legado de incluir todos os repos do produto.
+    Não retorna uma janela antiga se o repo ficou fora da última release.
+    """
+    release = get_latest_release(repository.product_id)
+    if release is None or not is_release_active(release):
+        return None
+    if release.repositories.exists() and not release.repositories.filter(pk=repository.pk).exists():
+        return None
+    return release
+
+
 def get_next_release_start_at(product):
     """
     Retorna a data de início esperada para a próxima Release do produto.
@@ -44,7 +79,7 @@ def get_next_release_start_at(product):
     :param product: Instância de `Product`.
     :return: `datetime` com o `start_at` esperado ou `None` se não houver releases.
     """
-    last_release = Release.objects.filter(product=product).order_by("-end_at", "-id").first()
+    last_release = get_latest_release(product)
     if last_release is None:
         return None
     return last_release.end_at + timedelta(days=1)

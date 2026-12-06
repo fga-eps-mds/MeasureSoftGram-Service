@@ -8,7 +8,12 @@ from accounts.models import CustomUser
 from goals.models import Goal
 from organizations.models import Product, Repository
 from releases.models import Release
-from releases.service import get_next_release_start_at, validate_release_end_at
+from releases.service import (
+    get_next_release_start_at,
+    is_release_active,
+    is_release_deletable,
+    validate_release_end_at,
+)
 
 
 def _to_local_date(value):
@@ -18,6 +23,15 @@ def _to_local_date(value):
 
 
 class ReleaseSerializer(serializers.ModelSerializer):
+    is_active = serializers.SerializerMethodField()
+    can_delete = serializers.SerializerMethodField()
+
+    def get_is_active(self, obj) -> bool:
+        return is_release_active(obj)
+
+    def get_can_delete(self, obj) -> bool:
+        return is_release_deletable(obj)
+
     repositories_ids = serializers.PrimaryKeyRelatedField(
         source="repositories",
         queryset=Repository.objects.all(),
@@ -39,6 +53,8 @@ class ReleaseSerializer(serializers.ModelSerializer):
             "description",
             "repositories_ids",
             "close_active_release",
+            "is_active",
+            "can_delete",
         )
         read_only_fields = ("created_by", "product")
         extra_kwargs = {

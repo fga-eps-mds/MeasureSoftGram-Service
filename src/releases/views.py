@@ -1,20 +1,21 @@
 from core.transformations import diff
-from django.db.models import Prefetch
+from django.db import transaction
+from django.db.models import OuterRef, Prefetch, Subquery
 from drf_yasg.utils import swagger_auto_schema
-from rest_framework import viewsets
+from rest_framework import serializers, status, viewsets
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.decorators import action
 from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from releases.analysis_window import latest_analysis_records
-
 from characteristics.models import CalculatedCharacteristic
 from entity_trees.services import resolve_release_configuration
 from organizations.mixins import UserScopedMixin
+from organizations.models import Product
 from releases.analysis_distribution import LEVELS as DISTRIBUTION_LEVELS
 from releases.analysis_distribution import TSQMI_LEVEL, EntityNotConfigured, get_analysis_distribution
+from releases.analysis_window import latest_analysis_records
 from releases.correlation import LEVELS as CORRELATION_LEVELS
 from releases.correlation import get_correlation
 from releases.dashboard import (
@@ -52,6 +53,7 @@ from releases.service import (
     get_norm_diff,
     get_planned_values,
     get_process_calculated_characteristics,
+    is_release_deletable,
     update_release_end_at,
 )
 
@@ -73,9 +75,29 @@ class ReleaseModelViewSet(UserScopedMixin, viewsets.ModelViewSet):
         visible = self.get_visible_repositories(product)
         return (
             Release.objects.filter(product=product)
+            .annotate(
+                _latest_release_id=Subquery(
+                    Release.objects.filter(product_id=OuterRef("product_id"))
+                    .order_by("-end_at", "-id")
+                    .values("pk")[:1]
+                )
+            )
             .select_related("goal", "created_by")
             .prefetch_related(Prefetch("repositories", queryset=visible))
         )
+
+    @transaction.atomic
+    def destroy(self, request, *args, **kwargs):
+        product = self.get_product()
+        # Mesmo lock da criação/edição: uma nova janela não pode aparecer
+        # entre a validação de "última release" e o DELETE.
+        Product.objects.select_for_update().get(pk=product.pk)
+        instance = self.get_object()
+        if not is_release_deletable(instance):
+            raise serializers.ValidationError({"detail": "Apenas a última release do produto pode ser excluída."})
+        # AQs e suas cinco camadas não possuem FK para Release: apenas a janela sai.
+        self.perform_destroy(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @swagger_auto_schema(responses={200: NextStartDateSerializer})
     @action(detail=False, methods=["get"], url_path="next-start-date", pagination_class=None)
