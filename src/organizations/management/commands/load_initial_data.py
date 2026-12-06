@@ -17,9 +17,9 @@ from staticfiles import SUPPORTED_MEASURES
 
 import utils
 from math_model.models import QualityAnalysis
-from utils.demo_payload import demo_payload, persist_demo_analysis
+from utils.demo_payload import badge_demo_payload, demo_payload, persist_demo_analysis
 
-from characteristics.models import CalculatedCharacteristic, SupportedCharacteristic
+from characteristics.models import SupportedCharacteristic
 from goals.serializers import GoalSerializer
 from measures.models import SupportedMeasure
 from metrics.models import SupportedMetric
@@ -27,7 +27,6 @@ from organizations.models import Organization, Product, Repository
 from release_configuration.models import ReleaseConfiguration
 from releases.models import Release
 from subcharacteristics.models import SupportedSubCharacteristic
-from tsqmi.models import TSQMI
 from utils.runtime_metrics import (
     RUNTIME_AVAILABLE_METRICS,
 )
@@ -49,6 +48,10 @@ DEMO_ORGANIZATION_NAMES = (
     "IHC-FGA-2020",
     BADGE_DEMO_ORGANIZATION_NAME,
 )
+
+# Histórico, limites exatos das duas releases e uma coleta anterior à primeira.
+# A coleta fora da janela continua no histórico; não recebe FK para Release.
+DEMO_ANALYSIS_OFFSETS = tuple(sorted(set(range(89, -1, -3)) | {92, 90, 46, 45, 0}, reverse=True))
 
 BADGE_DEMO_REPOSITORIES = [
     {
@@ -314,6 +317,8 @@ class Command(BaseCommand):
         return Organization.objects.filter(
             name__in=DEMO_ORGANIZATION_NAMES,
             github_org_id__isnull=True,
+            gitlab_group_id__isnull=True,
+            gitlab_user_id__isnull=True,
         )
 
     def demo_products(self):
@@ -379,7 +384,7 @@ class Command(BaseCommand):
             return
 
         seed_user = self.get_seed_user()
-        now = timezone.now()
+        now = getattr(self, "demo_at", timezone.localtime()).replace(hour=0, minute=0, second=0, microsecond=0)
 
         releases = [
             {
@@ -566,6 +571,8 @@ class Command(BaseCommand):
         organization, _ = Organization.objects.update_or_create(
             name=BADGE_DEMO_ORGANIZATION_NAME,
             github_org_id=None,
+            gitlab_group_id=None,
+            gitlab_user_id=None,
             defaults={
                 "description": ("Organização mockada para validar visualmente as badges " "A, B, C, D, E e N/A."),
             },
@@ -602,8 +609,8 @@ class Command(BaseCommand):
         return repositories
 
     def create_badge_demo_values(self, repositories):
-        characteristics = list(SupportedCharacteristic.objects.all())
-        created_at = timezone.now()
+        """As badges usam as mesmas cinco camadas da Action; N/A permanece sem AQ."""
+        created_at = getattr(self, "demo_at", timezone.now())
 
         for repo_data in BADGE_DEMO_REPOSITORIES:
             repository = repositories[repo_data["grade"]]
@@ -613,31 +620,7 @@ class Command(BaseCommand):
             if repo_data["value"] is None:
                 continue
 
-            analysis = QualityAnalysis.objects.create(
-                repository=repository,
-                created_at=created_at,
-                is_partial=True,
-                missing_inputs=["badge_demo:characteristics_only"],
-            )
-            TSQMI.objects.create(
-                analysis=analysis,
-                value=repo_data["value"],
-                repository=repository,
-                created_at=created_at,
-            )
-
-            CalculatedCharacteristic.objects.bulk_create(
-                [
-                    CalculatedCharacteristic(
-                        analysis=analysis,
-                        characteristic=characteristic,
-                        value=repo_data["value"],
-                        created_at=created_at,
-                        repository=repository,
-                    )
-                    for characteristic in characteristics
-                ]
-            )
+            persist_demo_analysis(repository, created_at, badge_demo_payload(repo_data["value"]))
 
     @transaction.atomic
     def create_fake_analyses(self, repository):
@@ -646,8 +629,9 @@ class Command(BaseCommand):
             return
         if repository.quality_analyses.exists():
             return
-        for day in range(89, -1, -3):
-            at = timezone.now() - dt.timedelta(days=day)
+        reference = getattr(self, "demo_at", timezone.localtime()).replace(hour=12, minute=0, second=0, microsecond=0)
+        for day in DEMO_ANALYSIS_OFFSETS:
+            at = reference - dt.timedelta(days=day)
             persist_demo_analysis(repository, at, demo_payload(day))
 
     def handle(self, *args, **kwargs):
@@ -669,19 +653,32 @@ class Command(BaseCommand):
         if not (settings.CREATE_FAKE_DATA or self.fake_data):
             return
 
+        self.create_demo_data(reset=kwargs.get("reset_demo_analyses", False))
+
+    @transaction.atomic
+    def create_demo_data(self, reset=False):
+        """Limpeza e recarga juntas: uma falha restaura a massa anterior inteira.
+
+        O escopo vem de demo_organizations: organizações importadas e produtos
+        reais não são alterados, mesmo que tenham os mesmos nomes dos exemplos.
+        As releases existentes são preservadas; apenas suas AQs são reconstruídas.
+        """
+        self.demo_at = timezone.localtime()
         self.create_fake_organizations()
         self.create_fake_products()
         self.create_fake_repositories()
         badge_demo_repositories = self.create_badge_demo_repositories()
 
-        if kwargs.get("reset_demo_analyses"):
+        if reset:
             QualityAnalysis.objects.filter(repository__in=self.demo_repositories()).delete()
 
         for product in self.demo_products():
             self.create_a_goal(product)
             self.create_a_release(product)
 
+        badge_ids = {repository.pk for repository in badge_demo_repositories.values()}
         for repository in self.demo_repositories():
-            self.create_fake_analyses(repository)
+            if repository.pk not in badge_ids:
+                self.create_fake_analyses(repository)
 
         self.create_badge_demo_values(badge_demo_repositories)

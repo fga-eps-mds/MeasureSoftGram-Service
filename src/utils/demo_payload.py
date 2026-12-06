@@ -22,6 +22,7 @@ _PAYLOAD = {
                     {"metric": "functions", "value": 10},
                     {"metric": "comment_lines_density", "value": 20.0},
                     {"metric": "duplicated_lines_density", "value": 0.0},
+                    {"metric": "sqale_debt_ratio", "value": 2.0},
                     {"metric": "ncloc", "value": 100},
                 ],
             },
@@ -34,6 +35,7 @@ _PAYLOAD = {
                     {"metric": "functions", "value": 15},
                     {"metric": "comment_lines_density", "value": 15.0},
                     {"metric": "duplicated_lines_density", "value": 5.0},
+                    {"metric": "sqale_debt_ratio", "value": 8.0},
                     {"metric": "ncloc", "value": 200},
                 ],
             },
@@ -63,6 +65,59 @@ def demo_payload(day=0):
         for measure in component["measures"]:
             if measure["metric"] == "coverage":
                 measure["value"] = 50 + (day % 45)
+    return payload
+
+
+def badge_demo_payload(value):
+    """Entradas para as faixas A–E na configuração padrão, sem inventar notas.
+
+    Os valores invertem os thresholds das nove medidas padrão para aproximar
+    a nota desejada. A nota gravada é sempre o resultado do Core; o feedback
+    do CI pode diferir levemente por ser calculado em segundos inteiros.
+    """
+    payload = demo_payload()
+    file_values = {
+        "coverage": 60 + 40 * value,
+        "complexity": 100 * (1 - value),
+        "functions": 10,
+        "comment_lines_density": 10 + 20 * (1 - value),
+        "duplicated_lines_density": 5 * (1 - value),
+        "sqale_debt_ratio": 20 * (1 - value),
+    }
+    components = payload["sonarqube"]["components"]
+    for component in components:
+        if component["qualifier"] == "FIL":
+            for metric in component["measures"]:
+                metric["value"] = file_values.get(metric["metric"], metric["value"])
+    files = [component for component in components if component["qualifier"] == "FIL"]
+    tests = [
+        {
+            "qualifier": "UTS",
+            "path": f"tests/test_{index}.py",
+            "measures": [
+                {"metric": "tests", "value": 1},
+                {"metric": "test_execution_time", "value": 300000 * (1 - value)},
+            ],
+        }
+        for index in range(10)
+    ]
+    payload["sonarqube"]["components"] = (
+        files
+        + tests
+        + [
+            {
+                "qualifier": "TRK",
+                "path": "",
+                "measures": [
+                    {"metric": "test_failures", "value": round(10 * (1 - value))},
+                    {"metric": "test_errors", "value": 0},
+                ],
+            }
+        ]
+    )
+    github_values = (1000, round(450 + 550 * value), round(1000 * (1 + 899 * (1 - value))), 1000)
+    for metric, metric_value in zip(payload["github"]["metrics"], github_values):
+        metric["value"] = metric_value
     return payload
 
 

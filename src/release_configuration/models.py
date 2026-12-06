@@ -1,3 +1,12 @@
+from core.weights import (
+    CHARACTERISTICS,
+    MAX_WEIGHT,
+    MEASURES,
+    MIN_WEIGHT,
+    SUBCHARACTERISTICS,
+    WeightErrorKind,
+    find_weight_errors,
+)
 from django.db import models
 from django.utils import timezone
 from util import Checker  # util do core
@@ -10,6 +19,27 @@ from utils.exceptions import InvalidReleaseConfigurationException
 
 
 RELEASE_CONFIGURATION_EDIT_NOT_ALLOWED = "It's not allowed to edit a release-configuration"
+
+
+def _weight_error_message(error) -> str:
+    if error.kind is WeightErrorKind.INVALID_WEIGHT:
+        return (
+            f"The weight of `{error.entity}` in `{error.group_path}` is {error.value!r} "
+            f"(expected a number between {MIN_WEIGHT} and {MAX_WEIGHT})"
+        )
+
+    characteristic_key, *rest = error.group_path.split("/")
+    if error.level == MEASURES:
+        return f"The sum of weights of measures of subcharacteristic `{rest[0]}` is not 100"
+    if error.level == SUBCHARACTERISTICS:
+        return f"The sum of weights of subcharacteristics of characteristic `{characteristic_key}` is not 100"
+    return "The sum of weights of characteristics is not 100"
+
+
+def _raise_first_weight_error(data: dict, level: str) -> None:
+    error = next((error for error in find_weight_errors(data) if error.level == level), None)
+    if error is not None:
+        raise InvalidReleaseConfigurationException(_weight_error_message(error))
 
 
 class ImmutableQuerySet(models.QuerySet):
@@ -177,17 +207,7 @@ class ReleaseConfiguration(models.Model):
 
         Raises a `InvalidReleaseConfigurationException` caso alguma weight não seja
         """
-        for characteristic in data["characteristics"]:
-            for subcharacteristic in characteristic["subcharacteristics"]:
-                sum_of_weights: int = sum(measure["weight"] for measure in subcharacteristic["measures"])
-
-                if sum_of_weights != 100:
-                    raise InvalidReleaseConfigurationException(
-                        (
-                            "The sum of weights of measures of subcharacteristic "
-                            f"`{subcharacteristic['key']}` is not 100"
-                        )
-                    )
+        _raise_first_weight_error(data, MEASURES)
 
     @staticmethod
     def validate_subcharacteristics(data: dict):
@@ -251,18 +271,7 @@ class ReleaseConfiguration(models.Model):
 
         Raises a `InvalidReleaseConfigurationException` caso alguma weight não seja
         """
-        for characteristic in data["characteristics"]:
-            sum_of_weights: int = sum(
-                subcharacteristic["weight"] for subcharacteristic in characteristic["subcharacteristics"]
-            )
-
-            if sum_of_weights != 100:
-                raise InvalidReleaseConfigurationException(
-                    (
-                        "The sum of weights of subcharacteristics of "
-                        f"characteristic `{characteristic['key']}` is not 100"
-                    )
-                )
+        _raise_first_weight_error(data, SUBCHARACTERISTICS)
 
     @staticmethod
     def validate_characteristics(data: dict):
@@ -328,10 +337,7 @@ class ReleaseConfiguration(models.Model):
 
         Raises a `InvalidReleaseConfigurationException` caso alguma weight não seja
         """
-        sum_of_weights: int = sum(characteristic["weight"] for characteristic in data["characteristics"])
-
-        if sum_of_weights != 100:
-            raise InvalidReleaseConfigurationException("The sum of weights of characteristics is not 100")
+        _raise_first_weight_error(data, CHARACTERISTICS)
 
     @staticmethod
     def validate_thresholds(data: dict):

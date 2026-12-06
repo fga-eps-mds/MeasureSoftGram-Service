@@ -35,6 +35,11 @@ class RepositoryRefSerializer(serializers.Serializer):
     name = serializers.CharField()
 
 
+class NextStartDateSerializer(serializers.Serializer):
+    next_start_at = serializers.DateTimeField(allow_null=True)
+    has_previous_release = serializers.BooleanField()
+
+
 class ValueSerializer(serializers.Serializer):
     """`serialize_value`: `null` nos dois sem valor na janela da release."""
 

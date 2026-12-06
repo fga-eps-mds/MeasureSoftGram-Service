@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -667,7 +667,7 @@ requires-dist = [
     { name = "drf-nested-routers", specifier = "==0.95.3" },
     { name = "drf-yasg", specifier = "==1.21.15" },
     { name = "gunicorn", specifier = "==20.1.0" },
-    { name = "msgram-core", specifier = "==1.5.5rc7" },
+    { name = "msgram-core", specifier = "==1.5.5rc8" },
     { name = "psycopg2-binary", specifier = "==2.9.11" },
     { name = "pytz", specifier = "==2022.1" },
     { name = "requests", specifier = "==2.31.0" },
@@ -692,7 +692,7 @@ dev = [
 
 [[package]]
 name = "msgram-core"
-version = "1.5.5rc7"
+version = "1.5.5rc8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ahpy" },
@@ -702,9 +702,9 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e4/11/cba8f173bc6123c2ee964618bf6f39a5417f39721c0610d3049f71f4a263/msgram_core-1.5.5rc7.tar.gz", hash = "sha256:bfa220f5a3ba27cf91511a4b8bc6b2e5a07e160a2bc88750016caab460c4d4c5", size = 56613, upload-time = "2026-11-18T15:40:18.908Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/f1/d29c27687941800b95f611010b2572d87f86833af740d03c6c25212f7b68/msgram_core-1.5.5rc8.tar.gz", hash = "sha256:4a18083a43cc707499ee1ce70dd32fac2af75d28029b534e67850be3b804a11a", size = 57736, upload-time = "2026-12-06T02:30:14.405Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/ac/822a7a62cfdefe5765e33cf8a34f7a79ea4e888affc633dadea37972350a/msgram_core-1.5.5rc7-py3-none-any.whl", hash = "sha256:fa619bdd4aea17f702e57c0330bb6342d009522deb85311cfc5249287216a04f", size = 46116, upload-time = "2026-11-18T15:40:17.318Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/39/2f829ddd5a83930e37c110fc8e6c2f362b8fd8ff504f4c34df277070aa3c/msgram_core-1.5.5rc8-py3-none-any.whl", hash = "sha256:622b00b493b262761b9502f84962b1f9c061591b38b781dc3fdf3823d3174783", size = 47466, upload-time = "2026-12-06T02:30:13.022Z" },
 ]
 
 [[package]]

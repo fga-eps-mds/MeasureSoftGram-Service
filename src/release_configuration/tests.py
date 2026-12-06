@@ -1,4 +1,5 @@
 from core.ahp import CR_THRESHOLD, SAATY_PHRASES, SAATY_SCALE, calculate_group
+from django.test import SimpleTestCase
 from rest_framework.authtoken.models import Token
 from rest_framework.mixins import status
 from rest_framework.test import APIClient
@@ -6,6 +7,7 @@ from rest_framework.viewsets import reverse
 
 from release_configuration.models import ReleaseConfiguration, ReleaseConfigurationComparison
 from utils import staticfiles
+from utils.exceptions import InvalidReleaseConfigurationException
 from utils.tests import APITestCaseExpanded
 
 # Create your tests here.
@@ -643,3 +645,94 @@ class TestCreateReleaseConfigWithAHPComparisons(APITestCaseExpanded):
             ReleaseConfigurationComparison.objects.filter(pk=comparison.pk).update(groups=[{"x": 1}])
         with self.assertRaises(ValueError):
             ReleaseConfigurationComparison.objects.bulk_update([comparison], ["groups"])
+
+    def test_create_release_config_rejects_characteristics_that_do_not_sum_100(self):
+        initial_count = ReleaseConfiguration.objects.count()
+        payload = {
+            "name": "Soma 90",
+            "data": self._build_three_characteristics_data(
+                {"reliability": 40, "maintainability": 30, "functional_suitability": 20}
+            ),
+        }
+        response = self.request.post(self.create_url, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("The sum of weights of characteristics is not 100", str(response.json()))
+        self.assertEqual(ReleaseConfiguration.objects.count(), initial_count)
+
+    def test_create_release_config_rejects_non_numeric_weight_with_400(self):
+        data = self._build_three_characteristics_data(
+            {"reliability": 40, "maintainability": 30, "functional_suitability": 30}
+        )
+        data["characteristics"][0]["weight"] = "abc"
+        response = self.request.post(self.create_url, {"name": "Peso texto", "data": data}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("The weight of `reliability` in `characteristics`", str(response.json()))
+
+
+def _weights_data(char_weights=(60, 40), sub_weights=(100,), measure_weights=(100,)):
+    return {
+        "characteristics": [
+            {
+                "key": f"c{i}",
+                "weight": char_weight,
+                "subcharacteristics": [
+                    {
+                        "key": f"c{i}_s{j}",
+                        "weight": sub_weight,
+                        "measures": [{"key": f"c{i}_s{j}_m{k}", "weight": w} for k, w in enumerate(measure_weights)],
+                    }
+                    for j, sub_weight in enumerate(sub_weights)
+                ],
+            }
+            for i, char_weight in enumerate(char_weights)
+        ]
+    }
+
+
+class TestReleaseConfigurationWeightValidation(SimpleTestCase):
+    def test_valid_weights_pass_every_level(self):
+        data = _weights_data()
+        ReleaseConfiguration.validate_measures_weights(data)
+        ReleaseConfiguration.validate_subcharacteristics_weights(data)
+        ReleaseConfiguration.validate_characteristics_weights(data)
+
+    def test_decimal_weights_that_sum_100_are_accepted(self):
+        ReleaseConfiguration.validate_characteristics_weights(_weights_data(char_weights=(33.3, 33.3, 33.4)))
+
+    def test_characteristics_that_do_not_sum_100(self):
+        with self.assertRaisesMessage(
+            InvalidReleaseConfigurationException, "The sum of weights of characteristics is not 100"
+        ):
+            ReleaseConfiguration.validate_characteristics_weights(_weights_data(char_weights=(60, 30)))
+
+    def test_subcharacteristics_that_do_not_sum_100_name_the_characteristic(self):
+        with self.assertRaisesMessage(
+            InvalidReleaseConfigurationException,
+            "The sum of weights of subcharacteristics of characteristic `c0` is not 100",
+        ):
+            ReleaseConfiguration.validate_subcharacteristics_weights(_weights_data(sub_weights=(50, 40)))
+
+    def test_measures_that_do_not_sum_100_name_the_subcharacteristic(self):
+        with self.assertRaisesMessage(
+            InvalidReleaseConfigurationException,
+            "The sum of weights of measures of subcharacteristic `c0_s0` is not 100",
+        ):
+            ReleaseConfiguration.validate_measures_weights(_weights_data(measure_weights=(50, 40)))
+
+    def test_each_validator_only_checks_its_level(self):
+        data = _weights_data(char_weights=(60, 30), measure_weights=(50, 40))
+        ReleaseConfiguration.validate_subcharacteristics_weights(data)
+
+    def test_empty_group_is_rejected(self):
+        with self.assertRaisesMessage(
+            InvalidReleaseConfigurationException,
+            "The sum of weights of measures of subcharacteristic `c0_s0` is not 100",
+        ):
+            ReleaseConfiguration.validate_measures_weights(_weights_data(measure_weights=()))
+
+    def test_invalid_weight_names_entity_group_and_value(self):
+        with self.assertRaisesMessage(
+            InvalidReleaseConfigurationException,
+            "The weight of `c0_s0_m0` in `c0/c0_s0/measures` is None (expected a number between 0 and 100)",
+        ):
+            ReleaseConfiguration.validate_measures_weights(_weights_data(measure_weights=(None,)))

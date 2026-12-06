@@ -9,6 +9,10 @@ from django.utils import timezone
 
 from goals.models import Equalizer, Goal
 from organizations.models import Repository
+from organizations.management.commands.load_initial_data import (
+    BADGE_DEMO_ORGANIZATION_NAME,
+    Command as LoadInitialData,
+)
 from releases.models import Release
 from utils.demo_payload import demo_payload, persist_demo_analysis
 
@@ -21,7 +25,9 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--days", type=int, default=180)
-        parser.add_argument("--repos", default="", help="Nomes separados por vírgula; vazio seleciona todos.")
+        parser.add_argument(
+            "--repos", default="", help="Nomes explícitos; vazio seleciona apenas repositórios de demo."
+        )
         parser.add_argument("--clean-all", action="store_true", help="Recria AQs dos repositórios selecionados.")
         parser.add_argument(
             "--clean-tsqmi", action="store_true", help="Alias de --clean-all: preserva integridade das AQs."
@@ -40,6 +46,13 @@ class Command(BaseCommand):
         names = [name.strip() for name in options["repos"].split(",") if name.strip()]
         if names:
             repositories = repositories.filter(name__in=names)
+            missing = set(names) - set(repositories.values_list("name", flat=True))
+            if missing:
+                raise CommandError(f"Repositórios não encontrados: {', '.join(sorted(missing))}")
+        else:
+            repositories = repositories.filter(pk__in=LoadInitialData().demo_repositories().values("pk")).exclude(
+                product__organization__name=BADGE_DEMO_ORGANIZATION_NAME
+            )
         end = timezone.now()
         offsets = sorted(set(range(1, days + 1, ANALYSIS_EVERY_DAYS)) | {days}, reverse=True)
         for repository in repositories:
