@@ -870,7 +870,8 @@
 													"description": "Obrigatório abaixo do TSQMI. No nível metric, só as métricas TRK (GitHub)."
 												}
 											]
-										}
+										},
+										"description": "O summary traz, entre outros campos, std e variance: desvio padrão e variância amostrais (n − 1 no denominador), os mesmos do DESVPAD.A e do VAR.A. Vêm null com menos de 2 análises e 0 com todos os valores iguais."
 									},
 									"response": []
 								},
@@ -909,6 +910,92 @@
 										}
 									},
 									"response": []
+								},
+								{
+									"name": "Faixas de qualidade",
+									"item": [
+										{
+											"name": "Faixas de qualidade do produto",
+											"request": {
+												"method": "GET",
+												"header": [],
+												"url": {
+													"raw": "{{MSG_SERVICE_HOST}}/api/v1/organizations/4/products/5/quality-bands/",
+													"host": [
+														"{{MSG_SERVICE_HOST}}"
+													],
+													"path": [
+														"api",
+														"v1",
+														"organizations",
+														"4",
+														"products",
+														"5",
+														"quality-bands",
+														""
+													]
+												}
+											},
+											"response": []
+										},
+										{
+											"name": "Alterar faixas de qualidade",
+											"request": {
+												"method": "PUT",
+												"header": [],
+												"body": {
+													"mode": "raw",
+													"raw": "{\n    \"bands\": [\n        {\n            \"key\": \"E\",\n            \"min\": 0,\n            \"max\": 0.2\n        },\n        {\n            \"key\": \"D\",\n            \"min\": 0.2,\n            \"max\": 0.4\n        },\n        {\n            \"key\": \"C\",\n            \"min\": 0.4,\n            \"max\": 0.7\n        },\n        {\n            \"key\": \"B\",\n            \"min\": 0.7,\n            \"max\": 0.8\n        },\n        {\n            \"key\": \"A\",\n            \"min\": 0.8,\n            \"max\": 1\n        }\n    ]\n}",
+													"options": {
+														"raw": {
+															"language": "json"
+														}
+													}
+												},
+												"url": {
+													"raw": "{{MSG_SERVICE_HOST}}/api/v1/organizations/4/products/5/quality-bands/",
+													"host": [
+														"{{MSG_SERVICE_HOST}}"
+													],
+													"path": [
+														"api",
+														"v1",
+														"organizations",
+														"4",
+														"products",
+														"5",
+														"quality-bands",
+														""
+													]
+												}
+											},
+											"response": []
+										},
+										{
+											"name": "Restaurar faixas padrão",
+											"request": {
+												"method": "DELETE",
+												"header": [],
+												"url": {
+													"raw": "{{MSG_SERVICE_HOST}}/api/v1/organizations/4/products/5/quality-bands/",
+													"host": [
+														"{{MSG_SERVICE_HOST}}"
+													],
+													"path": [
+														"api",
+														"v1",
+														"organizations",
+														"4",
+														"products",
+														"5",
+														"quality-bands",
+														""
+													]
+												}
+											},
+											"response": []
+										}
+									]
 								}
 							]
 						}

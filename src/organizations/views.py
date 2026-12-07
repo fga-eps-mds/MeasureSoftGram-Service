@@ -1,10 +1,13 @@
 import requests
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework import mixins, permissions, status, viewsets
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 from django.core.cache import cache
 from django.conf import settings
 
+from organizations import quality_bands
 from organizations.access import fresh_access_q, is_member, visible_repositories
 from organizations.mixins import UserScopedMixin
 from organizations.utils import (
@@ -18,13 +21,21 @@ from organizations.utils import (
     paginate_list,
 )
 from organizations.models import Organization, Product, Repository
+from organizations.response_serializers import (
+    GitHubRepoSerializer,
+    GitLabProjectSerializer,
+    QualityBandsResponseSerializer,
+)
 from organizations.serializers import (
     OrganizationSerializer,
     ProductSerializer,
+    QualityBandsSerializer,
     RepositoriesTSQMIHistorySerializer,
     RepositorySerializer,
     RepositoryTSQMILatestValueSerializer,
 )
+
+GITLAB_NOT_LINKED = "GitLab account not linked."
 
 JSON_CONTENT_TYPE = "application/json"
 
@@ -58,6 +69,55 @@ class ProductViewSet(UserScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         org = self.get_organization()
         serializer.save(organization=org)
+
+
+class ProductQualityBandsViewSet(UserScopedMixin, viewsets.ViewSet):
+    """
+    Faixas de qualidade do produto (US30.01). Membros da organização leem; só o admin
+    da organização altera (`PUT`) ou volta aos padrões (`DELETE`).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _can_edit(self, product):
+        return product.organization.admin_id == self.request.user.id
+
+    def _editable_product(self):
+        product = self.get_product()
+        if not self._can_edit(product):
+            raise PermissionDenied("Só o administrador da organização altera as faixas de qualidade.")
+        return product
+
+    @swagger_auto_schema(responses={200: QualityBandsResponseSerializer})
+    def retrieve(self, request, *args, **kwargs):
+        product = self.get_product()
+        return Response(quality_bands.serialize(product, self._can_edit(product)))
+
+    @swagger_auto_schema(request_body=QualityBandsSerializer, responses={200: QualityBandsResponseSerializer})
+    def update(self, request, *args, **kwargs):
+        product = self._editable_product()
+        serializer = QualityBandsSerializer(data=request.data)
+        if serializer.is_valid():
+            errors = quality_bands.validate_bands(serializer.validated_data["bands"])
+        else:
+            errors = quality_bands.field_errors(serializer.errors, request.data)
+
+        if errors:
+            return Response(
+                {"detail": "As faixas não foram salvas.", "errors": errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        product.quality_band_limits = quality_bands.limits_of(serializer.validated_data["bands"])
+        product.save(update_fields=["quality_band_limits"])
+        return Response(quality_bands.serialize(product, can_edit=True))
+
+    @swagger_auto_schema(responses={200: QualityBandsResponseSerializer})
+    def destroy(self, request, *args, **kwargs):
+        product = self._editable_product()
+        product.quality_band_limits = None
+        product.save(update_fields=["quality_band_limits"])
+        return Response(quality_bands.serialize(product, can_edit=True))
 
 
 class RepositoryViewSetMixin(UserScopedMixin):
@@ -171,6 +231,8 @@ class ImportOrganizationViewSet(viewsets.ViewSet):
             )
         return r.json(), None
 
+    # a organização criada ou a que já existia, sempre com 201
+    @swagger_auto_schema(responses={201: OrganizationSerializer})
     def create(self, request):
         github_org_name = request.data.get("github_org_name")
         if not github_org_name:
@@ -190,7 +252,9 @@ class ImportOrganizationViewSet(viewsets.ViewSet):
             "Accept": JSON_CONTENT_TYPE,
         }
 
-        url_fetch = "https://api.github.com/user" if is_personal else f"https://api.github.com/orgs/{github_org_name}"
+        url_fetch = (
+            f"{settings.GITHUB_API_URL}/user" if is_personal else f"{settings.GITHUB_API_URL}/orgs/{github_org_name}"
+        )
         org_data, fetch_err = self._fetch_github_metadata(url_fetch, headers)
         if fetch_err:
             return fetch_err
@@ -199,7 +263,7 @@ class ImportOrganizationViewSet(viewsets.ViewSet):
 
         if not is_personal:
             r_member = requests.get(
-                f"https://api.github.com/user/memberships/orgs/{github_org_name}",
+                f"{settings.GITHUB_API_URL}/user/memberships/orgs/{github_org_name}",
                 headers=headers,
             )
             if r_member.status_code != 200:
@@ -248,6 +312,8 @@ class ImportGitLabGroupViewSet(viewsets.ViewSet):
 
     permission_classes = [permissions.IsAuthenticated]
 
+    # a organização criada ou a que já existia, sempre com 201
+    @swagger_auto_schema(responses={201: OrganizationSerializer})
     def create(self, request):
         group_id = request.data.get("gitlab_group_id")
         if not group_id:
@@ -256,12 +322,12 @@ class ImportGitLabGroupViewSet(viewsets.ViewSet):
         user = request.user
         token = user.gitlab_access_token
         if not token:
-            return Response({"error": "GitLab account not linked."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": GITLAB_NOT_LINKED}, status=status.HTTP_400_BAD_REQUEST)
 
         headers = {"Authorization": f"Bearer {token}", "Accept": JSON_CONTENT_TYPE}
         timeout = getattr(settings, "GITLAB_TIMEOUT", 10)
         try:
-            r = requests.get(f"https://gitlab.com/api/v4/groups/{group_id}", headers=headers, timeout=timeout)
+            r = requests.get(f"{settings.GITLAB_BASE_URL}/api/v4/groups/{group_id}", headers=headers, timeout=timeout)
         except requests.exceptions.RequestException:
             return Response({"error": "gitlab_unavailable"}, status=status.HTTP_502_BAD_GATEWAY)
 
@@ -298,9 +364,62 @@ class ImportGitLabGroupViewSet(viewsets.ViewSet):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
+class ImportGitLabPersonalViewSet(viewsets.ViewSet):
+    """Importa o namespace pessoal do GitLab como Organization própria (uma por `gitlab_user_id`)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    # a organização criada ou a que já existia, sempre com 201
+    @swagger_auto_schema(responses={201: OrganizationSerializer})
+    def create(self, request):
+        user = request.user
+        token = user.gitlab_access_token
+        if not token:
+            return Response({"error": GITLAB_NOT_LINKED}, status=status.HTTP_400_BAD_REQUEST)
+
+        headers = {"Authorization": f"Bearer {token}", "Accept": JSON_CONTENT_TYPE}
+        timeout = getattr(settings, "GITLAB_TIMEOUT", 10)
+        try:
+            r = requests.get(f"{settings.GITLAB_BASE_URL}/api/v4/user", headers=headers, timeout=timeout)
+        except requests.exceptions.RequestException:
+            return Response({"error": "gitlab_unavailable"}, status=status.HTTP_502_BAD_GATEWAY)
+
+        if r.status_code in (401, 403):
+            return Response({"error": "gitlab_token_invalid"}, status=status.HTTP_409_CONFLICT)
+        if r.status_code != 200:
+            return Response({"error": "Failed to fetch user from GitLab"}, status=r.status_code)
+
+        user_data = r.json()
+        gitlab_user_id = user_data.get("id")
+        name = user_data.get("name") or user_data.get("username") or str(gitlab_user_id)
+        avatar_url = user_data.get("avatar_url")
+        description = user_data.get("bio") or ""
+        org, created = Organization.objects.get_or_create(
+            gitlab_user_id=gitlab_user_id,
+            defaults={
+                "name": name,
+                "avatar_url": avatar_url,
+                "description": description,
+            },
+        )
+        if not created:
+            org.name = name
+            org.avatar_url = avatar_url
+            org.save()
+
+        org.members.add(user)
+        if not org.admin:
+            org.admin = user
+            org.save()
+
+        serializer = OrganizationSerializer(org, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
 class GitHubReposViewSet(UserScopedMixin, viewsets.ViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
+    @swagger_auto_schema(responses={200: GitHubRepoSerializer(many=True)})
     def list(self, request, organization_pk=None):  # noqa: C901
         org = self.get_organization()
         github_org_name = org.github_org_name
@@ -339,10 +458,10 @@ class GitHubReposViewSet(UserScopedMixin, viewsets.ViewSet):
         search = (request.query_params.get("search") or "").strip()
 
         if is_personal:
-            url_fetch = "https://api.github.com/user/repos"
+            url_fetch = f"{settings.GITHUB_API_URL}/user/repos"
             params = {"affiliation": "owner,collaborator", "sort": "full_name"}
         else:
-            url_fetch = f"https://api.github.com/orgs/{github_org_name}/repos"
+            url_fetch = f"{settings.GITHUB_API_URL}/orgs/{github_org_name}/repos"
             params = {"type": "all", "sort": "full_name"}
 
         exclude_product = get_exclude_product(request, org)
@@ -429,6 +548,7 @@ class GitHubReposViewSet(UserScopedMixin, viewsets.ViewSet):
 class GitLabProjectsViewSet(UserScopedMixin, viewsets.ViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
+    @swagger_auto_schema(responses={200: GitLabProjectSerializer(many=True)})
     def list(self, request, organization_pk=None):  # noqa: C901
         org = self.get_organization()
 
@@ -445,7 +565,7 @@ class GitLabProjectsViewSet(UserScopedMixin, viewsets.ViewSet):
                 st.delete()
             else:
                 return Response(
-                    {"error": "GitLab account not linked."},
+                    {"error": GITLAB_NOT_LINKED},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -466,10 +586,10 @@ class GitLabProjectsViewSet(UserScopedMixin, viewsets.ViewSet):
         params = {}
         if kind == "user":
             # membership=true inclui projetos em que a pessoa foi convidada, mesmo de grupos dos quais não é membro.
-            url = "https://gitlab.com/api/v4/projects"
+            url = f"{settings.GITLAB_BASE_URL}/api/v4/projects"
             params.update({"membership": "true", "simple": "true", "order_by": "path"})
         else:
-            url = f"https://gitlab.com/api/v4/groups/{namespace_id}/projects"
+            url = f"{settings.GITLAB_BASE_URL}/api/v4/groups/{namespace_id}/projects"
         if search:
             params["search"] = search
 

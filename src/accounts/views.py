@@ -5,7 +5,10 @@ from allauth.socialaccount.providers.github.views import GitHubOAuth2Adapter
 from allauth.socialaccount.providers.gitlab.views import GitLabOAuth2Adapter
 from allauth.socialaccount.providers.oauth2.client import OAuth2Client
 from dj_rest_auth.registration.views import SocialLoginView
+from dj_rest_auth.serializers import TokenSerializer
 from django.conf import settings
+from django.utils.decorators import method_decorator
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -14,6 +17,11 @@ from rest_framework.views import APIView
 from django.core.cache import cache
 
 from accounts.models import ApiAccessToken, CustomUser
+from accounts.response_serializers import (
+    GitHubOrganizationSerializer,
+    GitLabNamespaceSerializer,
+    ProviderValidateSerializer,
+)
 from accounts.serializers import (
     AccountsCreateSerializer,
     AccountsLoginSerializer,
@@ -26,6 +34,11 @@ from accounts.serializers import (
 JSON_CONTENT_TYPE = "application/json"
 
 
+# o dj-rest-auth responde 200 com o token (sem JWT); o drf_yasg supõe 201 e descreveria o corpo do pedido
+SOCIAL_LOGIN_SCHEMA = method_decorator(name="post", decorator=swagger_auto_schema(responses={200: TokenSerializer}))
+
+
+@SOCIAL_LOGIN_SCHEMA
 class GithubLoginViewSet(SocialLoginView):
     """
     ViewSet para login via OAuth2 do Github
@@ -37,6 +50,7 @@ class GithubLoginViewSet(SocialLoginView):
     client_class = OAuth2Client
 
 
+@SOCIAL_LOGIN_SCHEMA
 class GitlabLoginViewSet(SocialLoginView):
     """
     ViewSet para login via OAuth2 do GitLab
@@ -156,7 +170,7 @@ class UserRepos(viewsets.ReadOnlyModelViewSet):
             )
 
         headersUser = {"Authorization": f'Bearer {token_data["access_token"]}'}
-        urlRepos = "https://api.github.com/user/repos?per_page=100"
+        urlRepos = f"{settings.GITHUB_API_URL}/user/repos?per_page=100"
         responseRepos = requests.get(urlRepos, headers=headersUser)
         repos_data = responseRepos.json()
         formatted_response = {
@@ -233,6 +247,7 @@ class GitHubOrganizationsViewSet(viewsets.ViewSet):
             items.extend(next_items)
         return items, None
 
+    @swagger_auto_schema(responses={200: GitHubOrganizationSerializer(many=True)})
     def list(self, request):
         token, err = self._get_token(request.user)
         if err:
@@ -245,7 +260,7 @@ class GitHubOrganizationsViewSet(viewsets.ViewSet):
         timeout = getattr(settings, "GITHUB_TIMEOUT", 10)
         results = []
 
-        user_data, user_err = self._fetch_github("https://api.github.com/user", headers, timeout)
+        user_data, user_err = self._fetch_github(f"{settings.GITHUB_API_URL}/user", headers, timeout)
         if user_err:
             return user_err
 
@@ -259,7 +274,7 @@ class GitHubOrganizationsViewSet(viewsets.ViewSet):
         )
 
         orgs_data, orgs_err = self._fetch_github(
-            "https://api.github.com/user/orgs?per_page=100", headers, timeout, follow_next=True
+            f"{settings.GITHUB_API_URL}/user/orgs?per_page=100", headers, timeout, follow_next=True
         )
         if orgs_err and (orgs_err.status_code == status.HTTP_409_CONFLICT or not results):
             return orgs_err
@@ -284,6 +299,7 @@ class GitHubOrganizationsViewSet(viewsets.ViewSet):
 class GitLabNamespacesViewSet(viewsets.ViewSet):
     permission_classes = [IsAuthenticated]
 
+    @swagger_auto_schema(responses={200: GitLabNamespaceSerializer(many=True)})
     def list(self, request):
         user = request.user
         token = user.gitlab_access_token
@@ -314,7 +330,7 @@ class GitLabNamespacesViewSet(viewsets.ViewSet):
             with ThreadPoolExecutor(max_workers=2) as executor:
                 future_user = executor.submit(
                     requests.get,
-                    "https://gitlab.com/api/v4/user",
+                    f"{settings.GITLAB_BASE_URL}/api/v4/user",
                     headers=headers,
                     timeout=timeout,
                 )
@@ -337,7 +353,7 @@ class GitLabNamespacesViewSet(viewsets.ViewSet):
     @staticmethod
     def _fetch_all_groups(headers, timeout):
         """Segue o X-Next-Page de /groups até o fim; a resposta devolvida leva todos os itens em `all_groups`."""
-        base_url = "https://gitlab.com/api/v4/groups?min_access_level=10&per_page=100"
+        base_url = f"{settings.GITLAB_BASE_URL}/api/v4/groups?min_access_level=10&per_page=100"
         response = requests.get(base_url, headers=headers, timeout=timeout)
         groups = []
         current = response
@@ -426,6 +442,7 @@ class GithubValidateView(APIView):
 
     permission_classes = (AllowAny,)  # Verificação pré-login.
 
+    @swagger_auto_schema(responses={200: ProviderValidateSerializer})
     def post(self, request):
         frontend_client_id = request.data.get("client_id")
         backend_client_id = getattr(settings, "GITHUB_CLIENT_ID", "")
@@ -450,7 +467,7 @@ class GithubValidateView(APIView):
             )
 
         try:
-            url = f"https://api.github.com/applications/{backend_client_id}/token"
+            url = f"{settings.GITHUB_API_URL}/applications/{backend_client_id}/token"
             response = requests.post(
                 url,
                 json={"access_token": "dummy_verification_token"},
@@ -482,6 +499,7 @@ class GitlabValidateView(APIView):
 
     permission_classes = (AllowAny,)  # Verificação pré-login.
 
+    @swagger_auto_schema(responses={200: ProviderValidateSerializer})
     def post(self, request):
         frontend_client_id = request.data.get("client_id")
         backend_client_id = getattr(settings, "GITLAB_CLIENT_ID", "")
@@ -506,7 +524,7 @@ class GitlabValidateView(APIView):
             )
 
         try:
-            url = "https://gitlab.com/oauth/token"
+            url = f"{settings.GITLAB_BASE_URL}/oauth/token"
             response = requests.post(
                 url,
                 data={

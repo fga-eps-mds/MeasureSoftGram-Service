@@ -2,13 +2,11 @@
 Distribuição estatística (US21.03): como os valores de uma entidade do modelo se
 espalham entre as análises de um repositório na release.
 
-Cada análise é uma execução da coleta: MathModelServices.persist_all grava uma
-linha por entidade e por repositório. A série de cada entidade é lida sozinha,
-sem ligar as camadas pela data, então os dados antigos (em que as camadas da
-mesma análise têm instantes um pouco diferentes) entram sem tolerância.
+Cada análise é identificada por QualityAnalysis; as séries usam o vínculo salvo
+com a release, sem inferência pela data das camadas.
 """
 
-from statistics import fmean, quantiles, stdev
+from statistics import fmean, quantiles, stdev, variance
 
 from rest_framework import serializers
 
@@ -27,7 +25,7 @@ from releases.entity_analysis import (
     get_repository_level_metric_keys,
     unique_by_key,
 )
-from releases.service import filter_release_window
+from releases.analysis_window import filter_release_analyses
 from subcharacteristics.models import CalculatedSubCharacteristic
 from tsqmi.models import TSQMI
 
@@ -48,7 +46,9 @@ def summarize(values):
 
     Quartis e percentis pelo método `inclusive`, o mesmo do QUARTIL.INC e do
     PERCENTIL.INC das planilhas. A assimetria é a amostral ajustada, a mesma do
-    DISTORÇÃO, e fica `None` com menos de 3 análises ou com desvio zero.
+    DISTORÇÃO, e fica `None` com menos de 3 análises ou com desvio zero. O desvio
+    padrão e a variância são os amostrais, os mesmos do DESVPAD.A e do VAR.A, e ficam
+    `None` com menos de 2 análises.
     """
     if not values:
         return {
@@ -57,6 +57,8 @@ def summarize(values):
             "outliers": 0,
             "mean": None,
             "skewness": None,
+            "std": None,
+            "variance": None,
         }
 
     ordered = sorted(values)
@@ -87,6 +89,8 @@ def summarize(values):
         "outliers": sum(1 for value in ordered if value < lower_limit or value > upper_limit),
         "mean": fmean(ordered),
         "skewness": skewness(ordered),
+        "std": stdev(ordered) if len(ordered) > 1 else None,
+        "variance": variance(ordered) if len(ordered) > 1 else None,
     }
 
 
@@ -113,38 +117,9 @@ def get_analysis_distribution(release, repository, configuration, level: str, ke
     gravadas com `qualifier = "TRK"` têm um valor por análise).
     """
     entities = get_configured_entities(configuration) if configuration else None
-
-    if level == TSQMI_LEVEL:
-        entity = TSQMI_ENTITY
-        children_level = CHARACTERISTIC
-        children = unique_by_key(entities[CHARACTERISTIC]) if entities else []
-    else:
-        if entities is None or not any(item["key"] == key for item in entities[level]):
-            raise EntityNotConfigured(key)
-        if level == METRIC and key not in get_repository_level_metric_keys(release, [key]):
-            raise MetricWithoutRepositoryValue(key)
-
-        entity = _get_supported_entities(level, [key])[key]
-        children_level = CHILD_LEVEL.get(level)
-        children = (
-            unique_by_key([item for item in entities[children_level] if item["parent"] == key])
-            if children_level
-            else []
-        )
+    entity, children_level, children = _resolve_entity_and_children(release, entities, level, key)
 
     entity_series = _get_series(level, repository, release, [entity["key"]]).get(entity["key"], [])
-
-    serialized_children = []
-    if children:
-        children_keys = [child["key"] for child in children]
-        children_series = _get_series(children_level, repository, release, children_keys)
-        supported_children = _get_supported_entities(children_level, children_keys)
-        # na ordem da configuração; filhos sem valor por análise ficam fora
-        serialized_children = [
-            _serialize_entity(children_level, supported_children[child_key], children_series[child_key])
-            for child_key in children_keys
-            if children_series.get(child_key) and child_key in supported_children
-        ]
 
     return {
         "release": {
@@ -162,23 +137,57 @@ def get_analysis_distribution(release, repository, configuration, level: str, ke
             "last": local_datetime(entity_series[-1][0]) if entity_series else None,
         },
         "entity": _serialize_entity(level, entity, entity_series),
-        "children": serialized_children,
+        "children": _serialize_children(children_level, children, repository, release),
     }
+
+
+def _resolve_entity_and_children(release, entities, level: str, key: str):
+    """Entidade pedida, o nível dos filhos e os filhos dela na configuração da release."""
+    if level == TSQMI_LEVEL:
+        children = unique_by_key(entities[CHARACTERISTIC]) if entities else []
+        return TSQMI_ENTITY, CHARACTERISTIC, children
+
+    if entities is None or not any(item["key"] == key for item in entities[level]):
+        raise EntityNotConfigured(key)
+    if level == METRIC and key not in get_repository_level_metric_keys(release, [key]):
+        raise MetricWithoutRepositoryValue(key)
+
+    entity = _get_supported_entities(level, [key])[key]
+    children_level = CHILD_LEVEL.get(level)
+    if not children_level:
+        return entity, None, []
+
+    children = unique_by_key([item for item in entities[children_level] if item["parent"] == key])
+    return entity, children_level, children
+
+
+def _serialize_children(children_level: str, children: list, repository, release) -> list:
+    """Filhos na ordem da configuração; os sem valor por análise ficam fora."""
+    if not children:
+        return []
+
+    children_keys = [child["key"] for child in children]
+    children_series = _get_series(children_level, repository, release, children_keys)
+    supported_children = _get_supported_entities(children_level, children_keys)
+    return [
+        _serialize_entity(children_level, supported_children[child_key], children_series[child_key])
+        for child_key in children_keys
+        if children_series.get(child_key) and child_key in supported_children
+    ]
 
 
 def _get_series(level: str, repository, release, keys: list) -> dict:
     """Análises (created_at, valor) de cada entidade em `keys`, ordenadas por data."""
     if level == TSQMI_LEVEL:
         rows = (
-            filter_release_window(TSQMI.objects.filter(repository=repository), release)
-            .order_by("created_at", "id")
-            .values_list("created_at", "value")
+            filter_release_analyses(TSQMI.objects.filter(repository=repository), release)
+            .order_by("analysis__created_at", "analysis_id", "id")
+            .values_list("analysis__created_at", "value")
         )
         return {TSQMI_LEVEL: list(rows)}
 
     if level == CHARACTERISTIC:
-        # as linhas do fechamento da release (releases/jobs.py) não são análises
-        queryset = CalculatedCharacteristic.objects.filter(release__isnull=True)
+        queryset = CalculatedCharacteristic.objects.all()
     elif level == SUBCHARACTERISTIC:
         queryset = CalculatedSubCharacteristic.objects.all()
     elif level == MEASURE:
@@ -189,9 +198,9 @@ def _get_series(level: str, repository, release, keys: list) -> dict:
 
     key_field = f"{level}__key"
     rows = (
-        filter_release_window(queryset.filter(repository=repository, **{f"{key_field}__in": keys}), release)
-        .order_by("created_at", "id")
-        .values_list(key_field, "created_at", "value")
+        filter_release_analyses(queryset.filter(repository=repository, **{f"{key_field}__in": keys}), release)
+        .order_by("analysis__created_at", "analysis_id", "id")
+        .values_list(key_field, "analysis__created_at", "value")
     )
 
     series = {}

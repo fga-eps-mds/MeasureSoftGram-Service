@@ -1,6 +1,6 @@
-from decimal import Decimal
 from uuid import uuid4
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import models
 from django.utils import timezone
@@ -34,6 +34,7 @@ class Organization(models.Model):
     github_org_id = models.BigIntegerField(unique=True, null=True, blank=True)
     github_org_name = models.CharField(max_length=255, null=True, blank=True)
     gitlab_group_id = models.BigIntegerField(unique=True, null=True, blank=True)
+    gitlab_user_id = models.BigIntegerField(unique=True, null=True, blank=True)
     avatar_url = models.URLField(null=True, blank=True)
 
     def save(self, *args, **kwargs):
@@ -64,8 +65,8 @@ class Product(models.Model):
         on_delete=models.CASCADE,
         related_name="products",
     )
-    gaugeRedLimit = models.DecimalField(max_digits=3, decimal_places=2, default=Decimal("0.33"))
-    gaugeYellowLimit = models.DecimalField(max_digits=3, decimal_places=2, default=Decimal("0.66"))
+    # os 4 cortes entre as faixas de qualidade E a A (US30.01); None segue os padrões de `quality_bands`
+    quality_band_limits = models.JSONField(null=True, blank=True, default=None)
 
     def __str__(self):
         return self.name
@@ -155,7 +156,8 @@ class Repository(models.Model):
 
         try:
             parsed = urlparse(self.url)
-            if "gitlab.com" in parsed.netloc:
+            # além do gitlab.com, aceita o host do GitLab configurado (ex.: servidor falso do E2E)
+            if "gitlab.com" in parsed.netloc or parsed.netloc == urlparse(settings.GITLAB_BASE_URL).netloc:
                 parts = [p for p in parsed.path.strip("/").split("/") if p]
                 if parts:
                     self.gitlab_path_with_namespace = "/".join(parts)

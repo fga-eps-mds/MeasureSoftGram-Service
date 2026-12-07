@@ -1,3 +1,5 @@
+from utils.tests import create_test_analysis
+from math_model.models import QualityAnalysis
 from datetime import datetime
 
 from django.contrib.auth import get_user_model
@@ -28,6 +30,7 @@ def local_datetime(*args):
 #   QUARTIL.INC(A1:A10; 2)     = 0,535     QUARTIL.INC(A1:A10; 3) = 0,61
 #   PERCENTIL.INC(A1:A10; 0,9) = 0,684     MÉDIA(A1:A10)          = 0,54
 #   DISTORÇÃO(A1:A10)          = 0,178488933752135
+#   DESVPAD.A(A1:A10)          = 0,17975291683617      VAR.A(A1:A10)          = 0,0323111111111111
 #   IQR = 0,15; limites = 0,235 e 0,835; discrepantes: 0,2 e 0,9
 REFERENCE_SERIES = [0.55, 0.2, 0.62, 0.49, 0.9, 0.43, 0.66, 0.58, 0.45, 0.52]
 
@@ -60,6 +63,8 @@ class SummarizeTestCase(SimpleTestCase):
                 "upper_limit": 0.835,
                 "mean": 0.54,
                 "skewness": 0.178488933752135,
+                "std": 0.17975291683617,
+                "variance": 0.0323111111111111,
             },
         )
 
@@ -68,7 +73,7 @@ class SummarizeTestCase(SimpleTestCase):
 
         self.assertEqual(summary["count"], 0)
         self.assertEqual(summary["outliers"], 0)
-        for field in ("min", "p10", "q1", "median", "q3", "p90", "max", "iqr", "mean", "skewness"):
+        for field in ("min", "p10", "q1", "median", "q3", "p90", "max", "iqr", "mean", "skewness", "std", "variance"):
             self.assertIsNone(summary[field], field)
 
     def test_one_value(self):
@@ -82,14 +87,27 @@ class SummarizeTestCase(SimpleTestCase):
         )
         self.assertEqual(summary["mean"], 0.7)
         self.assertIsNone(summary["skewness"])
+        self.assertIsNone(summary["std"])
+        self.assertIsNone(summary["variance"])
 
     def test_two_values_have_no_skewness(self):
         # QUARTIL.INC({0,4; 0,8}; 1..3) = 0,5 / 0,6 / 0,7; PERCENTIL.INC 0,1 e 0,9 = 0,44 e 0,76
+        # DESVPAD.A = 0,282842712474619; VAR.A = 0,08
         summary = summarize([0.8, 0.4])
 
         self.assertSummary(
             summary,
-            {"p10": 0.44, "q1": 0.5, "median": 0.6, "q3": 0.7, "p90": 0.76, "mean": 0.6, "skewness": None},
+            {
+                "p10": 0.44,
+                "q1": 0.5,
+                "median": 0.6,
+                "q3": 0.7,
+                "p90": 0.76,
+                "mean": 0.6,
+                "skewness": None,
+                "std": 0.282842712474619,
+                "variance": 0.08,
+            },
         )
 
     def test_three_values_have_skewness(self):
@@ -107,6 +125,8 @@ class SummarizeTestCase(SimpleTestCase):
         self.assertEqual(summary["iqr"], 0)
         self.assertEqual(summary["outliers"], 0)
         self.assertIsNone(summary["skewness"])
+        self.assertEqual(summary["std"], 0)
+        self.assertEqual(summary["variance"], 0)
 
 
 class AnalysisDistributionEndpointTestCase(APITestCaseExpanded):
@@ -142,19 +162,29 @@ class AnalysisDistributionEndpointTestCase(APITestCaseExpanded):
         return self.client.get(self.url, {**query, **params})
 
     def tsqmi(self, value, created_at, repository=None):
-        return TSQMI.objects.create(repository=repository or self.api, value=value, created_at=created_at)
+        return TSQMI.objects.create(
+            analysis=create_test_analysis(repository or self.api, created_at),
+            repository=repository or self.api,
+            value=value,
+            created_at=created_at,
+        )
 
     def characteristic(self, key, value, created_at, **fields):
         return CalculatedCharacteristic.objects.create(
+            analysis=(
+                QualityAnalysis.objects.create(repository=self.api, created_at=created_at)
+                if fields.get("release")
+                else create_test_analysis(self.api, created_at)
+            ),
             characteristic=SupportedCharacteristic.objects.get(key=key),
             repository=self.api,
             value=value,
             created_at=created_at,
-            **fields,
         )
 
     def subcharacteristic(self, key, value, created_at):
         return CalculatedSubCharacteristic.objects.create(
+            analysis=create_test_analysis(self.api, created_at),
             subcharacteristic=SupportedSubCharacteristic.objects.get(key=key),
             repository=self.api,
             value=value,
@@ -163,6 +193,7 @@ class AnalysisDistributionEndpointTestCase(APITestCaseExpanded):
 
     def measure(self, key, value, created_at):
         return CalculatedMeasure.objects.create(
+            analysis=create_test_analysis(self.api, created_at),
             measure=SupportedMeasure.objects.get(key=key),
             repository=self.api,
             value=value,
@@ -171,6 +202,7 @@ class AnalysisDistributionEndpointTestCase(APITestCaseExpanded):
 
     def metric(self, key, value, created_at, qualifier="TRK", path=None):
         return CollectedMetric.objects.create(
+            analysis=create_test_analysis(self.api, created_at),
             metric=SupportedMetric.objects.get(key=key),
             repository=self.api,
             value=value,
@@ -294,19 +326,19 @@ class AnalysisDistributionEndpointTestCase(APITestCaseExpanded):
 
         self.assertEqual(response.status_code, 400)
 
-    def test_release_closing_rows_are_not_analyses(self):
+    def test_analyses_outside_release_window_are_not_in_release(self):
         self.characteristic("reliability", 0.6, local_datetime(2026, 3, 5))
-        # linha do fechamento da release, dentro da mesma janela
-        self.characteristic("reliability", 0.1, local_datetime(2026, 3, 31, 12), release=self.release)
+        # análise fora da janela da release (mês seguinte)
+        self.characteristic("reliability", 0.1, local_datetime(2026, 4, 2, 12))
 
         data = self.get("characteristic", "reliability").json()
 
         self.assertEqual(self.values(data["entity"]), [0.6])
         self.assertEqual(data["period"]["count"], 1)
 
-    def test_release_closing_rows_are_not_children_analyses(self):
+    def test_analyses_outside_release_window_are_not_children(self):
         self.tsqmi(0.6, local_datetime(2026, 3, 5))
-        self.characteristic("reliability", 0.1, local_datetime(2026, 3, 31, 12), release=self.release)
+        self.characteristic("reliability", 0.1, local_datetime(2026, 4, 2, 12))
 
         self.assertEqual(self.get("tsqmi").json()["children"], [])
 

@@ -1,6 +1,8 @@
-﻿import os
+from utils.tests import create_test_analysis
+import os
 from unittest.mock import Mock, patch
 
+from django.conf import settings
 from django.core.management import call_command
 
 from django.db.utils import IntegrityError
@@ -8,8 +10,9 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, TransactionTestCase, override_settings
 
 from characteristics.models import BalanceMatrix, CalculatedCharacteristic, SupportedCharacteristic
-from measures.models import CalculatedMeasure
-from organizations.management.commands.load_initial_data import BADGE_DEMO_REPOSITORIES, Command
+from measures.models import CalculatedMeasure, SupportedMeasure
+from organizations.management.commands.load_initial_data import BADGE_DEMO_REPOSITORIES, DEMO_ANALYSIS_OFFSETS, Command
+from organizations.quality_bands import build_bands, get_band, get_limits
 from organizations.management.commands.utils import create_balance_matrix
 from goals.models import Goal
 from organizations.models import Organization, Product, Repository
@@ -48,8 +51,9 @@ class LoadInitialDataBadgeDemoTestCase(APITestCaseExpanded):
         repositories = self.command.create_badge_demo_repositories()
 
         repository_a = repositories["A"]
-        TSQMI.objects.create(value=0.01, repository=repository_a)
+        TSQMI.objects.create(analysis=create_test_analysis(repository_a, None), value=0.01, repository=repository_a)
         CalculatedCharacteristic.objects.create(
+            analysis=create_test_analysis(repository_a, None),
             characteristic=SupportedCharacteristic.objects.first(),
             value=0.01,
             repository=repository_a,
@@ -72,13 +76,19 @@ class LoadInitialDataBadgeDemoTestCase(APITestCaseExpanded):
                 expected_characteristic_count,
             )
             self.assertEqual(
-                repository.calculated_tsqmis.first().value,
-                expected_values[grade],
+                get_band(repository.calculated_tsqmis.first().value, build_bands(get_limits(repository.product)))[
+                    "key"
+                ],
+                grade,
             )
-            self.assertEqual(
-                set(repository.calculated_characteristics.values_list("value", flat=True)),
-                {expected_values[grade]},
-            )
+            analysis = repository.quality_analyses.get()
+            self.assertFalse(analysis.is_partial)
+            self.assertEqual(analysis.missing_inputs, [])
+            self.assertTrue(analysis.collected_metrics.exists())
+            self.assertTrue(analysis.calculated_measures.exists())
+            self.assertTrue(analysis.calculated_subcharacteristics.exists())
+            for characteristic in repository.calculated_characteristics.all():
+                self.assertAlmostEqual(characteristic.value, expected_values[grade], delta=0.002)
 
     def test_handle_enters_badge_demo_branch(
         self,
@@ -93,11 +103,7 @@ class LoadInitialDataBadgeDemoTestCase(APITestCaseExpanded):
             patch.object(Command, "create_fake_organizations"),
             patch.object(Command, "create_fake_products"),
             patch.object(Command, "create_fake_repositories"),
-            patch.object(Command, "create_fake_collected_metrics") as mock_create_fake_collected_metrics,
-            patch.object(Command, "create_fake_calculated_measures"),
-            patch.object(Command, "create_fake_calculated_subcharacteristics"),
-            patch.object(Command, "create_fake_calculated_characteristics"),
-            patch.object(Command, "create_fake_tsqmi_data") as mock_create_fake_tsqmi_data,
+            patch.object(Command, "create_fake_analyses") as mock_create_fake_analyses,
             patch.object(Command, "create_badge_demo_repositories") as mock_create_badge_demo_repositories,
             patch.object(Command, "create_badge_demo_values") as mock_create_badge_demo_values,
             patch.object(Command, "create_a_goal"),
@@ -114,8 +120,7 @@ class LoadInitialDataBadgeDemoTestCase(APITestCaseExpanded):
 
             mock_create_badge_demo_repositories.assert_called_once()
             mock_create_badge_demo_values.assert_called_once()
-            mock_create_fake_collected_metrics.assert_called()
-            mock_create_fake_tsqmi_data.assert_called()
+            mock_create_fake_analyses.assert_called()
 
     def test_create_balance_matrix_is_idempotent(self):
         characteristics = SupportedCharacteristic.objects.all()
@@ -136,25 +141,27 @@ class LoadInitialDataFakeDataTestCase(APITestCaseExpanded):
 
     def test_create_fake_tsqmi_data_creates_entries(self):
         self.command.fake_data = True
-        self.command.create_fake_tsqmi_data(self.repository)
-        self.assertEqual(self.repository.calculated_tsqmis.count(), 50)
+        self.command.create_fake_analyses(self.repository)
+        self.assertEqual(self.repository.calculated_tsqmis.count(), len(DEMO_ANALYSIS_OFFSETS))
 
     @override_settings(CREATE_FAKE_DATA=False)
     def test_create_fake_tsqmi_data_skips_when_disabled(self):
         self.command.fake_data = False
-        self.command.create_fake_tsqmi_data(self.repository)
+        self.command.create_fake_analyses(self.repository)
         self.assertEqual(self.repository.calculated_tsqmis.count(), 0)
 
     def test_create_fake_tsqmi_data_skips_when_already_populated(self):
         for _ in range(50):
-            TSQMI.objects.create(value=0.5, repository=self.repository)
+            TSQMI.objects.create(
+                analysis=create_test_analysis(self.repository, None), value=0.5, repository=self.repository
+            )
         self.command.fake_data = True
-        self.command.create_fake_tsqmi_data(self.repository)
+        self.command.create_fake_analyses(self.repository)
         self.assertEqual(self.repository.calculated_tsqmis.count(), 50)
 
     def test_create_fake_calculated_measures_creates_entries(self):
         self.command.fake_data = True
-        self.command.create_fake_calculated_measures(self.repository)
+        self.command.create_fake_analyses(self.repository)
 
         calculated_keys = set(
             CalculatedMeasure.objects.filter(
@@ -169,9 +176,9 @@ class LoadInitialDataFakeDataTestCase(APITestCaseExpanded):
             "non_complex_file_density",
             "commented_file_density",
             "duplication_absense",
+            "technical_debt_ratio",
             "team_throughput",
             "ci_feedback_time",
-            "technical_debt_ratio",
         }
 
         self.assertEqual(calculated_keys, expected_keys)
@@ -179,7 +186,7 @@ class LoadInitialDataFakeDataTestCase(APITestCaseExpanded):
     @override_settings(CREATE_FAKE_DATA=False)
     def test_create_fake_calculated_measures_skips_when_disabled(self):
         self.command.fake_data = False
-        self.command.create_fake_calculated_measures(self.repository)
+        self.command.create_fake_analyses(self.repository)
         self.assertFalse(CalculatedMeasure.objects.filter(repository=self.repository).exists())
 
 
@@ -194,9 +201,7 @@ class CoreMetricsRegistrationTestCase(TestCase):
             for definition in measure.values()
             for metric_key in definition["metrics"]
         }
-        registered_keys = set(
-            SupportedMetric.objects.values_list("key", flat=True)
-        )
+        registered_keys = set(SupportedMetric.objects.values_list("key", flat=True))
 
         missing_keys = required_keys - registered_keys
         self.assertFalse(
@@ -215,12 +220,37 @@ class CoreMetricsRegistrationTestCase(TestCase):
             "cpu_usage",
             "memory_usage",
         }
-        registered_keys = set(
-            SupportedMetric.objects.values_list("key", flat=True)
-        )
+        registered_keys = set(SupportedMetric.objects.values_list("key", flat=True))
 
         self.assertEqual(registered_keys, expected_keys)
         self.assertEqual(SupportedMetric.objects.count(), 4)
+
+
+class SupportedMeasureMetricsAssociationTestCase(TestCase):
+    def test_associa_as_metricas_a_medida_ja_cadastrada_com_outro_nome(self):
+        """
+        Banco populado à mão: a medida existe com o mesmo `key` e outro `name`. O seed não pode engolir o
+        IntegrityError e deixar a medida sem métricas, o que zera o total de métricas da Visão Geral.
+        """
+        command = Command()
+        command.create_supported_metrics()
+        cases = (
+            (command.create_suported_measures, SUPPORTED_MEASURES),
+            (command.create_github_suported_measures, settings.GITHUB_SUPPORTED_MEASURES),
+        )
+        for create_measures, measures in cases:
+            with self.subTest(create_measures.__name__):
+                measure_key = next(iter(measures[0]))
+                renamed, _ = SupportedMeasure.objects.update_or_create(
+                    key=measure_key, defaults={"name": "Nome editado à mão"}
+                )
+                renamed.metrics.clear()
+
+                create_measures()
+
+                measure = SupportedMeasure.objects.get(key=measure_key)
+                expected_keys = set(measures[0][measure_key]["metrics"])
+                self.assertEqual(set(measure.metrics.values_list("key", flat=True)), expected_keys)
 
 
 @override_settings(CREATE_FAKE_DATA=False)
@@ -309,3 +339,77 @@ class LoadInitialDataProtegeDadosReaisTestCase(TransactionTestCase):
         call_command("load_initial_data", fake_data=True)
 
         self.assertEqual(contagem(), primeira)
+
+    def test_reset_demo_preserves_real_analysis_and_rebuilds_complete_demo(self):
+        from math_model.models import QualityAnalysis
+
+        real = QualityAnalysis.objects.create(repository=self.repository)
+        call_command("load_initial_data", reset_demo_analyses=True)
+        self.assertTrue(QualityAnalysis.objects.filter(pk=real.pk).exists())
+        demo = Repository.objects.get(name="2022-1-MeasureSoftGram-Service")
+        analyses = list(demo.quality_analyses.all())
+        self.assertEqual(len(analyses), len(DEMO_ANALYSIS_OFFSETS))
+        for analysis in analyses:
+            self.assertTrue(analysis.collected_metrics.exists())
+            self.assertTrue(analysis.calculated_measures.exists())
+            self.assertTrue(analysis.calculated_subcharacteristics.exists())
+            self.assertTrue(analysis.calculated_characteristics.exists())
+            self.assertEqual(analysis.tsqmis.count(), 1)
+            self.assertIsNotNone(analysis.release_configuration_id)
+            self.assertFalse(analysis.is_partial, analysis.missing_inputs)
+        from releases.analysis_window import get_release_analyses
+
+        releases = Release.objects.filter(product=demo.product).order_by("start_at")
+        covered = set()
+        for release in releases:
+            window = get_release_analyses(release, [demo.pk])
+            self.assertTrue(window.exists())
+            covered.update(window.values_list("pk", flat=True))
+        self.assertTrue(demo.quality_analyses.exclude(pk__in=covered).exists())
+        call_command("check_demo_analyses")
+        previous_ids = [analysis.pk for analysis in analyses]
+        call_command("load_initial_data", reset_demo_analyses=True)
+        self.assertFalse(QualityAnalysis.objects.filter(pk__in=previous_ids).exists())
+        self.assertEqual(demo.quality_analyses.count(), len(DEMO_ANALYSIS_OFFSETS))
+        self.assertTrue(QualityAnalysis.objects.filter(pk=real.pk).exists())
+
+    def test_failed_reset_restores_previous_analyses(self):
+        from math_model.models import QualityAnalysis
+
+        demo_org = Organization.objects.create(name="fga-eps-mds")
+        demo_product = Product.objects.create(name="Demo", organization=demo_org)
+        demo = Repository.objects.create(name="Demo repo", product=demo_product)
+        previous = QualityAnalysis.objects.create(repository=demo)
+        with (
+            patch.object(Command, "create_fake_organizations"),
+            patch.object(Command, "create_fake_products"),
+            patch.object(Command, "create_fake_repositories"),
+            patch.object(Command, "create_badge_demo_repositories", return_value={}),
+            patch.object(Command, "create_fake_analyses", side_effect=RuntimeError("calculation failed")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "calculation failed"):
+                call_command("load_initial_data", reset_demo_analyses=True)
+        self.assertTrue(QualityAnalysis.objects.filter(pk=previous.pk).exists())
+        self.assertFalse(Release.objects.filter(product=demo_product).exists())
+
+
+class LoadInitialDataSuperadminTestCase(TestCase):
+    """O superusuário só vem das variáveis do ambiente, sem o admin/admin de antes (BUG05.04, #151)."""
+
+    @patch.dict(os.environ, {}, clear=False)
+    def test_sem_credenciais_no_ambiente_nao_cria_superusuario(self):
+        os.environ.pop("SUPERADMIN_USERNAME", None)
+        os.environ.pop("SUPERADMIN_PASSWORD", None)
+
+        with self.assertLogs("organizations.management.commands.load_initial_data", level="WARNING"):
+            Command().create_superadmin()
+
+        self.assertFalse(get_user_model().objects.filter(is_superuser=True).exists())
+
+    @patch.dict(os.environ, {"SUPERADMIN_USERNAME": "gestora", "SUPERADMIN_PASSWORD": "senha-forte-123"})
+    def test_com_credenciais_cria_o_superusuario_informado(self):
+        Command().create_superadmin()
+
+        user = get_user_model().objects.get(username="gestora")
+        self.assertTrue(user.is_superuser)
+        self.assertTrue(user.check_password("senha-forte-123"))

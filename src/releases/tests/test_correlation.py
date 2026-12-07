@@ -1,3 +1,5 @@
+from utils.tests import create_test_analysis
+from math_model.models import QualityAnalysis
 from datetime import datetime, timedelta
 
 from django.contrib.auth import get_user_model
@@ -90,15 +92,22 @@ class CorrelationEndpointTestCase(APITestCaseExpanded):
 
     def characteristic(self, key, value, in_release, hours=10, **fields):
         return CalculatedCharacteristic.objects.create(
+            analysis=(
+                QualityAnalysis.objects.create(
+                    repository=self.api, created_at=in_release.start_at + timedelta(hours=hours)
+                )
+                if fields.get("release")
+                else create_test_analysis(self.api, in_release.start_at + timedelta(hours=hours))
+            ),
             characteristic=SupportedCharacteristic.objects.get(key=key),
             repository=self.api,
             value=value,
             created_at=in_release.start_at + timedelta(hours=hours),
-            **fields,
         )
 
     def subcharacteristic(self, key, value, release):
         return CalculatedSubCharacteristic.objects.create(
+            analysis=create_test_analysis(self.api, release.start_at + timedelta(hours=10)),
             subcharacteristic=SupportedSubCharacteristic.objects.get(key=key),
             repository=self.api,
             value=value,
@@ -183,11 +192,15 @@ class CorrelationEndpointTestCase(APITestCaseExpanded):
         self.characteristic("functional_suitability", 0.7, releases[2])
         # análise mais recente da primeira release
         self.characteristic("functional_suitability", 0.9, releases[0], hours=20)
+        self.characteristic("reliability", 0.1, releases[0], hours=20)
+        self.characteristic("maintainability", 0.3, releases[0], hours=20)
 
         data = self.get().json()
 
         # com 3 releases as colunas são normais: Pearson de 0,9 / 0,6 / 0,7 contra 0,1 / 0,2 / 0,3
         self.assertEqual(data["method"], "pearson")
+        self.assertEqual([entity["normal"] for entity in data["entities"]], [True, True, True])
+        self.assertEqual(data["release_values"][0]["values"]["functional_suitability"], 0.9)
         self.assertAlmostEqual(self.pairs(data)[("functional_suitability", "reliability")]["coefficient"], -0.6547, 4)
 
     def test_release_without_value_of_an_entity_is_excluded(self):
@@ -208,8 +221,16 @@ class CorrelationEndpointTestCase(APITestCaseExpanded):
         )
         self.assertEqual(data["excluded_releases"], 1)
         self.assertEqual(len(data["pairs"]), 3)
+        self.assertEqual(
+            [(row["release"]["id"], row["used"]) for row in data["release_values"]],
+            [(release.id, release != releases[2]) for release in releases],
+        )
+        self.assertEqual(
+            data["release_values"][2]["values"],
+            {"reliability": 0.3, "maintainability": 0.2, "functional_suitability": None},
+        )
 
-    def test_release_closing_rows_are_not_analyses(self):
+    def test_analyses_outside_release_window_are_not_in_release(self):
         releases = self.create_releases(3)
         self.characteristics(
             releases,
@@ -219,12 +240,12 @@ class CorrelationEndpointTestCase(APITestCaseExpanded):
                 "functional_suitability": [0.5, 0.9, 0.7],
             },
         )
-        # linha do fechamento, mais recente, na janela da terceira release
-        self.characteristic("functional_suitability", 0.1, releases[2], hours=150, release=releases[2])
+        # análise mais recente, porém fora da janela da terceira release (após end_at)
+        self.characteristic("functional_suitability", 0.1, releases[2], hours=24 * 25)
 
         pairs = self.pairs(self.get().json())
 
-        # com a linha do fechamento, functional_suitability seria 0,5 / 0,9 / 0,1 e o coeficiente, −0,5
+        # sem incluir a análise fora da janela, functional_suitability permanece 0,5 / 0,9 / 0,7 e o coeficiente, 0,5
         self.assertAlmostEqual(pairs[("functional_suitability", "reliability")]["coefficient"], 0.5)
 
     def test_less_than_3_releases_has_no_pairs(self):
@@ -250,6 +271,8 @@ class CorrelationEndpointTestCase(APITestCaseExpanded):
         self.assertEqual(data["reason"], "insufficient_releases")
         self.assertEqual(data["releases"], [])
         self.assertEqual(data["excluded_releases"], 3)
+        self.assertEqual([row["used"] for row in data["release_values"]], [False, False, False])
+        self.assertEqual([entity["normal"] for entity in data["entities"]], [None, None, None])
 
     def test_product_without_release(self):
         data = self.get().json()
@@ -273,6 +296,7 @@ class CorrelationEndpointTestCase(APITestCaseExpanded):
         pairs = self.pairs(data)
 
         self.assertEqual(data["method"], "spearman")
+        self.assertEqual([entity["normal"] for entity in data["entities"]], [True, False, True])
         for pair in (("maintainability", "reliability"), ("functional_suitability", "maintainability")):
             self.assertIsNone(pairs[pair]["coefficient"])
             self.assertIsNone(pairs[pair]["p_value"])

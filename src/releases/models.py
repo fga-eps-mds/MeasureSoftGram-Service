@@ -10,6 +10,7 @@ class Release(models.Model):
     class Meta:
         db_table = "releases"
         ordering = ("-created_at",)
+        indexes = [models.Index(fields=["product", "-end_at", "-id"], name="release_product_end_id_idx")]
 
     created_at = models.DateTimeField(default=timezone.now)
     start_at = models.DateTimeField()

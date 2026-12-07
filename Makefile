@@ -61,8 +61,8 @@ dev:
 
 # Popula as entidades suportadas e os dados de demonstracao dos dashboards.
 seed:
-	$(COMPOSE) exec service python manage.py load_initial_data
-	$(COMPOSE) exec service python manage.py seed_demo_data
+	$(COMPOSE) exec service python manage.py load_initial_data --fake-data
+	$(COMPOSE) exec service python manage.py check_demo_analyses
 
 # --- Lifecycle --------------------------------------------------------------
 
