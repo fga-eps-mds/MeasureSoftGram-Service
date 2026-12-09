@@ -22,7 +22,7 @@ dependencies = [
   "requests==2.31.0",
   "django-allauth[socialaccount]==65.19.2",
   "dj-rest-auth==7.2.0",
-  "msgram-core==1.5.5rc8",
+  "msgram-core==1.6.0rc1",
   "django-extensions==4.1",
   "setuptools>=75.0.0,<78",
 ]
@@ -70,4 +70,3 @@ testpaths = ["src"]
 python_files = ["tests.py", "test_*.py", "*_tests.py"]
 minversion = "6.0"
 addopts = "-ra -q"
-
